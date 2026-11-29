@@ -65,7 +65,7 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 uuid = { version = "1", features = ["serde", "v4"] }
 # Keep the integration reproducible before the first crates.io publication.
-oidc-app-auth = { version = "0.1.0", git = "https://github.com/caniko/oidc-app-auth.git", rev = "31c97c4833356f42927a01468f2b962705431800" }
+oidc-app-auth = { version = "0.1.0", git = "https://github.com/caniko/oidc-app-auth.git", rev = "49ae35455d0a0475a296fa706bdd77204bae0119" }
 # The DM's local converter (upload client) and this server share one asset
 # contract: kinds, allowed names, and magic sniffing. The server re-validates.
 media-oxide = { git = "https://github.com/caniko/media-oxide.git", rev = "230b30f022c671e65021603c5e9859a8005721c0", default-features = false, features = [

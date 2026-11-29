@@ -4404,7 +4404,7 @@ dependencies = [
 [[package]]
 name = "oidc-app-auth"
 version = "0.1.0"
-source = "git+https://github.com/caniko/oidc-app-auth.git?rev=31c97c4833356f42927a01468f2b962705431800#31c97c4833356f42927a01468f2b962705431800"
+source = "git+https://github.com/caniko/oidc-app-auth.git?rev=49ae35455d0a0475a296fa706bdd77204bae0119#49ae35455d0a0475a296fa706bdd77204bae0119"
 dependencies = [
  "base64 0.22.1",
  "hex",

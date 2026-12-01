@@ -1,0 +1,2 @@
+[web.app]
+base_path = "api"

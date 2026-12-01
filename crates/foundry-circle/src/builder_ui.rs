@@ -94,6 +94,12 @@ async fn delete_draft(id: String) -> Result<Option<String>, ServerFnError> {
     Ok(crate::http::builder_store::delete_draft(&id).await)
 }
 
+#[derive(Clone, Copy)]
+enum DraftAction {
+    Reroll,
+    Delete,
+}
+
 /// `/api/console/characters`: what the caller may build.
 #[component]
 pub fn CharactersPage() -> Element {
@@ -150,6 +156,19 @@ pub fn CharactersPage() -> Element {
             }
         });
     });
+    let update = EventHandler::new(move |(action, id): (DraftAction, String)| {
+        spawn(async move {
+            let result = match action {
+                DraftAction::Reroll => grant_reroll(id).await,
+                DraftAction::Delete => delete_draft(id).await,
+            };
+            match result {
+                Ok(None) => reload.restart(),
+                Ok(Some(code)) => error.set(Some(code_message(&code).into())),
+                Err(_) => error.set(Some(UNAVAILABLE.into())),
+            }
+        });
+    });
     let view = match &*view.read() {
         Some(Ok(view)) => view.clone(),
         _ => CharactersView::SignedOut,
@@ -160,7 +179,7 @@ pub fn CharactersPage() -> Element {
     };
     rsx! {
         ConsoleShell { account,
-            CharactersBoard { view, create, save, sync, ask, approve, error: error() }
+            CharactersBoard { view, create, save, sync, ask, approve, update, error: error() }
         }
     }
 }
@@ -301,6 +320,7 @@ fn CharactersBoard(
     sync: EventHandler<String>,
     ask: EventHandler<(String, String)>,
     approve: EventHandler<String>,
+    update: EventHandler<(DraftAction, String)>,
     error: Option<String>,
 ) -> Element {
     let content = match view {
@@ -361,6 +381,13 @@ fn CharactersBoard(
                                 action_label: "Open".to_string(),
                                 p { class: "tartan-tag", {draft.status.label()} }
                                 p { class: "tartan-muted", {draft_line(draft)} }
+                                DraftControls {
+                                    id: draft.id.clone(),
+                                    status: draft.status,
+                                    role,
+                                    is_owner: true,
+                                    update,
+                                }
                             }
                         }
                     }
@@ -401,6 +428,8 @@ fn CharactersBoard(
                                 play_url: data.play_url.clone(),
                                 ask,
                                 approve,
+                                role,
+                                update,
                             }
                             PartySkills { coverage: data.coverage.clone() }
                         }
@@ -550,6 +579,8 @@ fn PartyTable(
     play_url: Option<String>,
     ask: EventHandler<(String, String)>,
     approve: EventHandler<String>,
+    role: Role,
+    update: EventHandler<(DraftAction, String)>,
 ) -> Element {
     rsx! {
         table { class: "builder-party",
@@ -591,6 +622,13 @@ fn PartyTable(
                             }
                         }
                         td {
+                            DraftControls {
+                                id: draft.id.clone(),
+                                status: draft.status,
+                                role,
+                                is_owner: false,
+                                update,
+                            }
                             ChangeRequest {
                                 id: draft.id.clone(),
                                 name: draft_title(&draft),
@@ -624,6 +662,38 @@ fn PartyTable(
                             }
                         }
                     }
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn DraftControls(
+    id: String,
+    status: DraftStatus,
+    role: Role,
+    is_owner: bool,
+    update: EventHandler<(DraftAction, String)>,
+) -> Element {
+    let staff = role != Role::Player;
+    let reroll_id = id.clone();
+    rsx! {
+        if status == DraftStatus::Draft {
+            if staff {
+                button {
+                    class: "tartan-button",
+                    r#type: "button",
+                    onclick: move |_| update.call((DraftAction::Reroll, reroll_id.clone())),
+                    "Grant reroll"
+                }
+            }
+            if is_owner || staff {
+                button {
+                    class: "tartan-button",
+                    r#type: "button",
+                    onclick: move |_| update.call((DraftAction::Delete, id.clone())),
+                    "Delete draft"
                 }
             }
         }
@@ -2133,13 +2203,41 @@ mod tests {
             let sync = EventHandler::new(|_: String| ());
             let ask = EventHandler::new(|_: (String, String)| ());
             let approve = EventHandler::new(|_: String| ());
+            let update = EventHandler::new(|_: (DraftAction, String)| ());
             rsx! {
-                CharactersBoard { view, create, save, sync, ask, approve, error: None }
+                CharactersBoard { view, create, save, sync, ask, approve, update, error: None }
             }
         }
         dioxus::ssr::render_element(rsx! {
             Harness { view }
         })
+    }
+
+    #[test]
+    fn draft_controls_match_staff_and_owner_permissions() {
+        for role in [Role::Admin, Role::Gm, Role::Player] {
+            let mut board = data(role);
+            let owned = board.mine[0].clone();
+            board.party.push(owned.clone());
+            let html = render_board(CharactersView::Ready(Box::new(board.clone())));
+            assert_eq!(
+                html.matches("Grant reroll").count(),
+                if role == Role::Player { 0 } else { 2 }
+            );
+            assert_eq!(
+                html.matches("Delete draft").count(),
+                if role == Role::Player { 1 } else { 2 }
+            );
+            board.mine.clear();
+            if role == Role::Player {
+                let html = render_board(CharactersView::Ready(Box::new(board.clone())));
+                assert!(!html.contains("Delete draft"));
+            }
+            board.party[0].status = DraftStatus::Submitted;
+            let html = render_board(CharactersView::Ready(Box::new(board)));
+            assert!(!html.contains("Grant reroll"));
+            assert!(!html.contains("Delete draft"));
+        }
     }
 
     fn render_sheet(view: BuilderView) -> String {

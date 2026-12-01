@@ -132,10 +132,7 @@ pub struct ConsoleData {
     pub game: LiveGame,
     /// `<playBaseUrl>/_circle/enter`, when configured.
     pub join_url: Option<String>,
-    /// `<platformBaseUrl>/setup`; only resolved for GMs and admins.
-    pub setup_url: Option<String>,
-    /// `<playBaseUrl>/_circle/setup` while the viewer holds the lease in
-    /// `setup`; the gate turns it into a Foundry admin session.
+    /// `<playBaseUrl>/_circle/setup` for operators of a lease in `setup`.
     pub play_setup_url: Option<String>,
     pub world_state: driver::WorldState,
     pub database: bool,
@@ -184,6 +181,18 @@ async fn end_session(id: String) -> Result<Option<String>, ServerFnError> {
     Ok(http::console_stop(&id).await)
 }
 
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(tag = "target", rename_all = "snake_case")]
+pub(crate) enum ForceStop<Id = String> {
+    Session { id: Id },
+    Unmanaged,
+}
+
+#[server]
+async fn console_force_stop(target: ForceStop) -> Result<Option<String>, ServerFnError> {
+    Ok(http::console_force_stop(target).await)
+}
+
 /// Admin-only: revoke every session a principal holds on both hosts (D5).
 #[server]
 async fn revoke_sessions(subject: String) -> Result<Option<String>, ServerFnError> {
@@ -212,11 +221,11 @@ mod routes {
 
     #[derive(Clone, Debug, PartialEq, Routable)]
     pub(crate) enum Route {
-        #[route("/api/console", LobbyPage)]
+        #[route("/console", LobbyPage)]
         Lobby {},
-        #[route("/api/console/characters", CharactersPage)]
+        #[route("/console/characters", CharactersPage)]
         Characters {},
-        #[route("/api/console/characters/:id", BuilderPage)]
+        #[route("/console/characters/:id", BuilderPage)]
         Builder { id: String },
         #[route("/:..segments", FallbackPage)]
         Fallback { segments: Vec<String> },
@@ -323,6 +332,15 @@ pub const STYLES: &str = r##"
 
 .lobby .tartan-button {
   color: var(--tb-ui-background);
+}
+
+.lobby .tartan-button:disabled,
+.lobby .tartan-button:disabled:hover {
+  cursor: not-allowed;
+  transform: none;
+  filter: none;
+  box-shadow: none;
+  opacity: 0.6;
 }
 
 .lobby .tartan-feedback {
@@ -776,9 +794,6 @@ fn GameCard(data: ConsoleData) -> Element {
                         if let Some(join) = data.join_url {
                             a { class: "tartan-button", href: join, "Join game" }
                         }
-                        if let Some(setup) = data.setup_url {
-                            a { class: "tartan-button", href: setup, "Open Setup" }
-                        }
                     }
                 }
             }
@@ -794,9 +809,6 @@ fn GameCard(data: ConsoleData) -> Element {
             rsx! {
                 div {
                     EmptyState { heading: "No game is live right now".to_string(), message: message.to_string() }
-                    if let Some(setup) = data.setup_url {
-                        a { class: "tartan-button", href: setup, "Open Setup" }
-                    }
                 }
             }
         }
@@ -808,18 +820,74 @@ enum SessionCall {
     Start,
     Setup(String),
     Stop(String),
+    ForceStop(ForceStop),
+}
+
+impl SessionCall {
+    fn session_id(&self) -> Option<&str> {
+        match self {
+            Self::Setup(id) | Self::Stop(id) | Self::ForceStop(ForceStop::Session { id }) => {
+                Some(id.as_str())
+            }
+            Self::Start | Self::ForceStop(ForceStop::Unmanaged) => None,
+        }
+    }
+}
+
+fn force_cancel_available(
+    role: Role,
+    phase: SessionPhase,
+    session_id: &str,
+    failed_session_id: Option<&str>,
+) -> bool {
+    role == Role::Admin && (phase == SessionPhase::Ending || failed_session_id == Some(session_id))
 }
 
 #[component]
 fn SessionCard(data: ConsoleData, refresh: EventHandler<()>) -> Element {
-    let error = use_signal(|| None::<String>);
+    let error = use_signal(|| None::<(Option<String>, String)>);
+    let mut confirm_force = use_signal(|| None::<String>);
+    let mut confirm_unmanaged = use_signal(|| false);
+    let current_session_id = data.session.as_ref().map(|session| session.id.as_str());
+    let banner_error = error().and_then(|(failed_id, message)| {
+        (failed_id.is_none() || failed_id.as_deref() == current_session_id).then_some(message)
+    });
+    let failed_session_id = error().and_then(|(failed_id, _)| failed_id);
     let body = match (&data.session, data.role) {
         (None, _) if data.unmanaged_world => rsx! {
             p { class: "tartan-muted",
-                "A world is running outside any session. An operator must stop it in Foundry before a session can start."
+                "A world is running outside any session. An admin must stop it before a session can start."
+            }
+            if data.role == Role::Admin {
+                div { class: "tartan-metrics",
+                    if confirm_unmanaged() {
+                        button {
+                            class: "tartan-button",
+                            r#type: "button",
+                            onclick: move |_| {
+                                confirm_unmanaged.set(false);
+                                apply(SessionCall::ForceStop(ForceStop::Unmanaged), error, refresh);
+                            },
+                            "Confirm restart Foundry"
+                        }
+                        button {
+                            class: "tartan-button",
+                            r#type: "button",
+                            onclick: move |_| confirm_unmanaged.set(false),
+                            "Keep running"
+                        }
+                    } else {
+                        button {
+                            class: "tartan-button",
+                            r#type: "button",
+                            onclick: move |_| confirm_unmanaged.set(true),
+                            "Stop unmanaged world"
+                        }
+                    }
+                }
             }
         },
-        (None, Role::Player) => rsx! {
+        (None, _) if !data.can_start_session => rsx! {
             p { class: "tartan-muted", "No session is open right now. Check back soon." }
         },
         (None, _) => rsx! {
@@ -834,19 +902,20 @@ fn SessionCard(data: ConsoleData, refresh: EventHandler<()>) -> Element {
             }
         },
         (Some(session), _) => {
-            let is_holder = session.is_holder;
             let is_admin = data.role == Role::Admin;
+            let may_operate = session.is_holder || is_admin;
             let phase = session.phase;
             let holder = session.holder.name.clone();
             let setup_id = session.id.clone();
             let stop_id = session.id.clone();
+            let force_id = session.id.clone();
             let play_setup = data.play_setup_url.clone();
             let join_url = data.join_url.clone();
             // The live-game card already links to the join URL when Foundry
             // reports a running world; this is the lease-driven fallback.
             let session_join =
                 phase == SessionPhase::Running && !matches!(&data.game, LiveGame::Live(_));
-            let adoption_pending = data.adoption_pending && (is_holder || is_admin);
+            let adoption_pending = data.adoption_pending && may_operate;
             rsx! {
                 p { class: "tartan-muted", "Session held by {holder}." }
                 p { class: "tartan-tag", {phase_label(phase)} }
@@ -864,7 +933,7 @@ fn SessionCard(data: ConsoleData, refresh: EventHandler<()>) -> Element {
                             a { class: "tartan-button", href: join, "Join game" }
                         }
                     }
-                    if is_holder && phase == SessionPhase::Running {
+                    if may_operate && phase == SessionPhase::Running {
                         button {
                             class: "tartan-button",
                             r#type: "button",
@@ -872,12 +941,50 @@ fn SessionCard(data: ConsoleData, refresh: EventHandler<()>) -> Element {
                             "Return to Setup"
                         }
                     }
-                    if (is_holder || is_admin) && phase != SessionPhase::Ending {
+                    if may_operate && phase != SessionPhase::Ending {
                         button {
                             class: "tartan-button",
                             r#type: "button",
                             onclick: move |_| apply(SessionCall::Stop(stop_id.clone()), error, refresh),
-                            "End session"
+                            if phase == SessionPhase::Setup { "Cancel session" } else { "End session" }
+                        }
+                    }
+                    if force_cancel_available(
+                        data.role,
+                        phase,
+                        force_id.as_str(),
+                        failed_session_id.as_deref(),
+                    ) {
+                        if phase == SessionPhase::Ending {
+                            button {
+                                class: "tartan-button",
+                                r#type: "button",
+                                onclick: move |_| apply(SessionCall::ForceStop(ForceStop::Session { id: force_id.clone() }), error, refresh),
+                                "Force cancel session"
+                            }
+                        } else if confirm_force().as_deref() == Some(force_id.as_str()) {
+                            button {
+                                class: "tartan-button",
+                                r#type: "button",
+                                onclick: move |_| {
+                                    confirm_force.set(None);
+                                    apply(SessionCall::ForceStop(ForceStop::Session { id: force_id.clone() }), error, refresh);
+                                },
+                                "Confirm force cancel"
+                            }
+                            button {
+                                class: "tartan-button",
+                                r#type: "button",
+                                onclick: move |_| confirm_force.set(None),
+                                "Keep session"
+                            }
+                        } else {
+                            button {
+                                class: "tartan-button",
+                                r#type: "button",
+                                onclick: move |_| confirm_force.set(Some(force_id.clone())),
+                                "Force cancel session"
+                            }
                         }
                     }
                 }
@@ -888,7 +995,7 @@ fn SessionCard(data: ConsoleData, refresh: EventHandler<()>) -> Element {
         article { class: "tartan-card",
             p { class: "tartan-eyebrow", "Game session" }
             h2 { "One table at a time" }
-            if let Some(message) = error() {
+            if let Some(message) = banner_error {
                 FeedbackBanner { feedback: Feedback { kind: FeedbackKind::Error, message } }
             }
             {body}
@@ -898,23 +1005,33 @@ fn SessionCard(data: ConsoleData, refresh: EventHandler<()>) -> Element {
 
 /// Buttons share one path: run the server function, reload the view on
 /// success, or show why it was refused.
-fn apply(call: SessionCall, error: Signal<Option<String>>, refresh: EventHandler<()>) {
+fn apply(
+    call: SessionCall,
+    error: Signal<Option<(Option<String>, String)>>,
+    refresh: EventHandler<()>,
+) {
     let mut error = error;
     spawn(async move {
+        let failed_session_id = call.session_id().map(str::to_owned);
         let result = match call {
             SessionCall::Start => start_session().await,
             SessionCall::Setup(id) => return_to_setup(id).await,
             SessionCall::Stop(id) => end_session(id).await,
+            SessionCall::ForceStop(target) => console_force_stop(target).await,
         };
         let code = match result {
             Ok(None) => {
+                error.set(None);
                 refresh.call(());
                 return;
             }
             Ok(Some(code)) => code,
             Err(_) => "unavailable".into(),
         };
-        error.set(Some(session_error_message(&code).to_owned()));
+        error.set(Some((
+            failed_session_id,
+            session_error_message(&code).to_owned(),
+        )));
     });
 }
 
@@ -937,7 +1054,9 @@ fn SessionsCard(users: Vec<SessionUser>, refresh: EventHandler<()>) -> Element {
                         if let Some(email) = user.email {
                             span { class: "tartan-muted", {email} }
                         }
-                        span { class: "tartan-tag", {user.kinds.join(", ")} }
+                        for kind in user.kinds {
+                            span { class: "tartan-tag", {kind} }
+                        }
                         button {
                             class: "tartan-button",
                             r#type: "button",
@@ -1020,7 +1139,6 @@ mod tests {
             role,
             game,
             join_url: Some("https://play.example.test/_circle/enter".into()),
-            setup_url: (role != Role::Player).then(|| "https://play.example.test/setup".into()),
             play_setup_url: None,
             world_state: driver::WorldState::WorldStopped,
             database: true,
@@ -1163,14 +1281,15 @@ mod tests {
     }
 
     #[test]
-    fn the_holder_in_setup_can_only_end_the_session() {
+    fn the_holder_in_setup_can_cancel_the_session() {
         let html = render(ConsoleView::Console(Box::new(held(
             Role::Gm,
             SessionPhase::Setup,
             true,
         ))));
         assert!(!html.contains("Return to Setup"));
-        assert!(html.contains("End session"));
+        assert!(html.contains("Cancel session"));
+        assert!(!html.contains("End session"));
     }
 
     #[test]
@@ -1186,14 +1305,14 @@ mod tests {
     }
 
     #[test]
-    fn an_admin_may_end_a_session_they_do_not_hold() {
+    fn an_admin_may_return_to_setup_and_end_a_session_they_do_not_hold() {
         let html = render(ConsoleView::Console(Box::new(held(
             Role::Admin,
             SessionPhase::Running,
             false,
         ))));
         assert!(html.contains("End session"));
-        assert!(!html.contains("Return to Setup"));
+        assert!(html.contains("Return to Setup"));
     }
 
     #[test]
@@ -1278,7 +1397,8 @@ mod tests {
         assert!(html.contains("Robin"));
         assert!(html.contains("robin@example.test"));
         // Both hosts are named; the token itself never is.
-        assert!(html.contains("platform, play"));
+        assert!(html.contains("class=\"tartan-tag\">platform</span>"));
+        assert!(html.contains("class=\"tartan-tag\">play</span>"));
 
         // The view never fills the list for a player, and the card is
         // admin-only even if it did.
@@ -1286,5 +1406,67 @@ mod tests {
         player.session_users = vec![session_user()];
         let html = render(ConsoleView::Console(Box::new(player)));
         assert!(!html.contains("Revoke sessions"));
+    }
+
+    #[test]
+    fn session_card_permissions_match_the_setup_link_and_roles() {
+        let links = http::ConsoleLinks {
+            play_url: Some("https://play.example.test".into()),
+            platform_url: Some("https://platform.example.test".into()),
+            foundry_url: None,
+        };
+        for (role, holder, operate) in [
+            (Role::Admin, true, true),
+            (Role::Admin, false, true),
+            (Role::Gm, true, true),
+            (Role::Gm, false, false),
+            (Role::Player, false, false),
+        ] {
+            let html = render(ConsoleView::Console(Box::new(data(role, LiveGame::None))));
+            assert_eq!(html.contains("Start session"), role != Role::Player);
+            for phase in [
+                SessionPhase::Setup,
+                SessionPhase::Running,
+                SessionPhase::Ending,
+            ] {
+                let mut console = held(role, phase, holder);
+                console.play_setup_url = http::setup_link(console.session.as_ref(), role, &links);
+                let setup = operate && phase == SessionPhase::Setup;
+                let running = operate && phase == SessionPhase::Running;
+                let html = render(ConsoleView::Console(Box::new(console)));
+                assert_eq!(
+                    html.contains("https://play.example.test/_circle/setup"),
+                    setup
+                );
+                assert_eq!(html.contains("Open Foundry Setup"), setup);
+                assert_eq!(html.contains("Cancel session"), setup);
+                assert_eq!(html.contains("Return to Setup"), running);
+                assert_eq!(html.contains("End session"), running);
+                assert_eq!(
+                    html.contains("Force cancel session"),
+                    role == Role::Admin && phase == SessionPhase::Ending,
+                );
+                assert_eq!(
+                    force_cancel_available(role, phase, "session-1", None),
+                    role == Role::Admin && phase == SessionPhase::Ending,
+                );
+                assert_eq!(
+                    force_cancel_available(role, phase, "session-1", Some("session-1")),
+                    role == Role::Admin,
+                );
+                // An error recorded against an earlier lease must never unlock force-cancel on a replacement lease.
+                assert_eq!(
+                    force_cancel_available(role, phase, "session-2", Some("session-1")),
+                    role == Role::Admin && phase == SessionPhase::Ending,
+                );
+                assert!(!html.contains("https://platform.example.test/setup"));
+                assert!(!html.contains("href=\"/setup\""));
+            }
+            let mut unmanaged = data(role, live());
+            unmanaged.unmanaged_world = true;
+            let html = render(ConsoleView::Console(Box::new(unmanaged)));
+            assert_eq!(html.contains("Stop unmanaged world"), role == Role::Admin);
+            assert!(!html.contains("Start session"));
+        }
     }
 }

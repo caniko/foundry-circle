@@ -272,7 +272,7 @@ fn facts<'a>(
 }
 
 /// `GET /_circle/setup`: open a fresh Foundry admin session for the lease
-/// holder and relay its cookie to the browser.
+/// holder or an admin and relay its cookie to the browser.
 pub async fn setup(State(state): State<AppState>, headers: HeaderMap) -> Response {
     let Some(auth) = state.auth.as_ref() else {
         return (StatusCode::SERVICE_UNAVAILABLE, "OIDC is not configured").into_response();
@@ -301,6 +301,7 @@ pub async fn setup(State(state): State<AppState>, headers: HeaderMap) -> Respons
     if !principal.groups.contains(&auth.access_group) {
         return lobby_redirect(platform, Denial::NoAccess);
     }
+    let _lifecycle = state.lease.lifecycle.lock().await;
     let open = match session::open(&pool).await {
         Ok(open) => open,
         Err(error) => {

@@ -107,6 +107,7 @@
         root = ./.;
         fileset = pkgs.lib.fileset.unions [
           (toolchain.craneLib.fileset.commonCargoSources ./.)
+          ./crates/foundry-circle/Dioxus.toml
           ./crates/foundry-circle/migrations
           # Unit tests `include_str!` the transcribed catalog fixtures.
           ./crates/foundry-circle/tests/fixtures
@@ -142,7 +143,7 @@
           cargoExtraArgs = "--workspace --all-features --exclude foundry-circle-desktop";
           # Driver tests run the fixed Foundry scripts under node; check inputs
           # stay out of the package's runtime closure.
-          nativeCheckInputs = [pkgs.nodejs];
+          nativeCheckInputs = [pkgs.nodejs pkgs.postgresql];
         }));
       fetchPackage = cacheRust (toolchain.craneLib.buildPackage (commonArgs
         // {
@@ -497,6 +498,14 @@
 
       checks = {
         default = cargoPackage;
+        packaged-console-assets =
+          pkgs.runCommand "packaged-console-assets" {
+            nativeBuildInputs = [pkgs.curl pkgs.nodejs];
+            SSL_CERT_FILE = "${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt";
+          } ''
+            node ${./nix/tests/packaged-console-assets.mjs} ${dioxusPackage}
+            touch "$out"
+          '';
         # The packaged broker must embed every migration: an empty migrator
         # still "succeeds" and leaves the database without tables.
         packaged-migrations = pkgs.runCommand "packaged-migrations" {} ''

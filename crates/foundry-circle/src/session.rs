@@ -22,9 +22,9 @@ use sqlx::{PgPool, Postgres, Row, Transaction};
 use uuid::Uuid;
 
 use crate::adoption;
-use crate::driver::{DriverConfig, LiveFoundryDriver};
+use crate::driver::{DriverConfig, FoundryDriver, LiveFoundryDriver};
 use crate::http::DatabaseState;
-use crate::{GameStatus, Role, SessionHolder, SessionPhase, SessionView};
+use crate::{ForceStop, Role, SessionHolder, SessionPhase, SessionView};
 
 /// A holder absent for this long loses the lease (D3).
 const ABSENCE_MINUTES: i64 = 30;
@@ -142,6 +142,8 @@ pub const fn may_operate(is_holder: bool, is_admin: bool) -> bool {
 #[derive(Clone)]
 pub struct Lease {
     config: Arc<LeaseConfig>,
+    /// Keep starts, Setup handoffs and reconciliation out of an emergency restart.
+    pub(super) lifecycle: Arc<tokio::sync::Mutex<()>>,
     /// Session whose restart already succeeded; the next idle poll ends it.
     restarted: Arc<Mutex<Option<Uuid>>>,
     /// The broker's own admin session for adoption, keyed by lease id. It is
@@ -156,6 +158,11 @@ pub struct Lease {
 struct LeaseConfig {
     base_url: Option<String>,
     admin_password_file: Option<PathBuf>,
+    service: Option<ServiceControl>,
+}
+
+#[derive(Debug)]
+struct ServiceControl {
     restart_unit: String,
     systemctl: String,
 }
@@ -166,9 +173,9 @@ impl Default for Lease {
             config: Arc::new(LeaseConfig {
                 base_url: None,
                 admin_password_file: None,
-                restart_unit: "foundryvtt.service".into(),
-                systemctl: "systemctl".into(),
+                service: None,
             }),
+            lifecycle: Default::default(),
             restarted: Arc::new(Mutex::new(None)),
             bootstrap: Arc::new(Mutex::new(HashMap::new())),
             adoption_attempt: Arc::new(Mutex::new(None)),
@@ -177,6 +184,21 @@ impl Default for Lease {
 }
 
 impl Lease {
+    #[cfg(test)]
+    pub(crate) fn test_config(base_url: &str, password: PathBuf, systemctl: Option<&str>) -> Self {
+        Self {
+            config: Arc::new(LeaseConfig {
+                base_url: Some(base_url.into()),
+                admin_password_file: Some(password),
+                service: systemctl.map(|systemctl| ServiceControl {
+                    restart_unit: "foundryvtt.service".into(),
+                    systemctl: systemctl.into(),
+                }),
+            }),
+            ..Self::default()
+        }
+    }
+
     /// Read once at startup. An absent admin password file leaves the lease
     /// observing only: the endpoints answer 503 and nothing drives Foundry.
     pub fn from_env(base_url: &str) -> Self {
@@ -191,10 +213,14 @@ impl Lease {
                 base_url: Some(base_url.trim_end_matches('/').to_owned())
                     .filter(|value| !value.is_empty()),
                 admin_password_file: value("FOUNDRY_ADMIN_PASSWORD_FILE").map(PathBuf::from),
-                restart_unit: value("FOUNDRY_CIRCLE_RESTART_UNIT")
-                    .unwrap_or_else(|| "foundryvtt.service".into()),
-                systemctl: value("FOUNDRY_CIRCLE_SYSTEMCTL").unwrap_or_else(|| "systemctl".into()),
+                service: Some(ServiceControl {
+                    restart_unit: value("FOUNDRY_CIRCLE_RESTART_UNIT")
+                        .unwrap_or_else(|| "foundryvtt.service".into()),
+                    systemctl: value("FOUNDRY_CIRCLE_SYSTEMCTL")
+                        .unwrap_or_else(|| "systemctl".into()),
+                }),
             }),
+            lifecycle: Default::default(),
             restarted: Arc::new(Mutex::new(None)),
             bootstrap: Arc::new(Mutex::new(HashMap::new())),
             adoption_attempt: Arc::new(Mutex::new(None)),
@@ -227,8 +253,8 @@ impl Lease {
         if !response.status().is_success() {
             return FoundryObservation::Unreachable;
         }
-        match response.json::<GameStatus>().await {
-            Ok(status) => observation(status),
+        match response.json::<Value>().await {
+            Ok(body) => observation(&body),
             Err(_) => FoundryObservation::Unreachable,
         }
     }
@@ -291,28 +317,23 @@ impl Lease {
         Ok(session)
     }
 
-    /// Restart Foundry through systemd; the deployment's polkit rule allows
-    /// exactly this restart of exactly this unit.
-    pub async fn restart(&self) -> bool {
-        let status = tokio::process::Command::new(&self.config.systemctl)
-            .arg("restart")
-            .arg(&self.config.restart_unit)
-            .status()
-            .await;
-        match status {
-            Ok(status) if status.success() => {
-                tracing::info!(unit = %self.config.restart_unit, "restarted Foundry to drop its sessions");
-                true
+    async fn confirm_idle_within(&self, budget: Duration) -> PostRestart {
+        // Bound the entire post-restart wait to one deadline so a hanging
+        // `/api/status` endpoint cannot hold the lifecycle lock and DB
+        // transaction across repeated per-request timeouts.
+        tokio::time::timeout(budget, async {
+            loop {
+                match self.observe().await {
+                    FoundryObservation::Idle => return PostRestart::Idle,
+                    FoundryObservation::Active { .. } => return PostRestart::Active,
+                    FoundryObservation::Unreachable => {
+                        tokio::time::sleep(Duration::from_millis(250)).await;
+                    }
+                }
             }
-            Ok(status) => {
-                tracing::warn!(unit = %self.config.restart_unit, ?status, "Foundry restart failed");
-                false
-            }
-            Err(error) => {
-                tracing::warn!(unit = %self.config.restart_unit, %error, "Foundry restart could not run");
-                false
-            }
-        }
+        })
+        .await
+        .unwrap_or(PostRestart::TimedOut)
     }
 
     fn restart_done(&self, id: Uuid) -> bool {
@@ -374,6 +395,25 @@ impl Lease {
             .adoption_attempt
             .lock()
             .expect("lease adoption lock poisoned") = None;
+    }
+}
+
+impl ServiceControl {
+    /// The deployment's polkit rule allows only this restart of this unit.
+    async fn restart(&self) -> bool {
+        let mut command = tokio::process::Command::new(&self.systemctl);
+        command
+            .arg("restart")
+            .arg(&self.restart_unit)
+            .kill_on_drop(true);
+        let status = tokio::time::timeout(Duration::from_secs(90), command.status()).await;
+        if matches!(&status, Ok(Ok(status)) if status.success()) {
+            tracing::info!(unit = %self.restart_unit, "restarted Foundry to drop its sessions");
+            true
+        } else {
+            tracing::warn!(unit = %self.restart_unit, ?status, "Foundry restart failed");
+            false
+        }
     }
 }
 
@@ -478,6 +518,7 @@ pub fn view(session: &OpenSession, viewer: &str) -> SessionView {
 /// by an operator first, so a start cannot adopt it by accident. Callers check
 /// `may_start` before this; the row itself has no role column.
 pub async fn start(pool: &PgPool, lease: &Lease, subject: &str) -> Result<OpenSession, LeaseError> {
+    let _lifecycle = lease.lifecycle.lock().await;
     if !lease.enabled() {
         return Err(LeaseError::NotConfigured);
     }
@@ -526,7 +567,7 @@ pub async fn return_to_setup(
         return Err(LeaseError::NotConfigured);
     }
     let mut transaction = pool.begin().await?;
-    let session = lock(&mut transaction, id)
+    let session = lock(&mut transaction, Some(id))
         .await?
         .ok_or(LeaseError::NotFound)?;
     if !may_operate(session.holder == caller.subject, caller.is_admin) {
@@ -568,7 +609,7 @@ pub async fn stop(
         return Err(LeaseError::NotConfigured);
     }
     let mut transaction = pool.begin().await?;
-    let session = lock(&mut transaction, id)
+    let session = lock(&mut transaction, Some(id))
         .await?
         .ok_or(LeaseError::NotFound)?;
     if !may_operate(session.holder == caller.subject, caller.is_admin) {
@@ -593,6 +634,140 @@ pub async fn stop(
     // The reconciler alone drives Foundry for an ending lease (within one
     // poll), so no request can act on a lease that has since been replaced.
     open(pool).await?.ok_or(LeaseError::NotFound)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PostRestart {
+    Idle,
+    Active,
+    TimedOut,
+}
+
+/// Emergency recovery requires an exact lease ID or an unmanaged world, so a
+/// stale console cannot accidentally stop a replacement session.
+pub(crate) async fn force_stop(
+    pool: &PgPool,
+    lease: &Lease,
+    driver: &dyn FoundryDriver,
+    subject: &str,
+    role: Role,
+    target: ForceStop<Uuid>,
+) -> Result<(), LeaseError> {
+    force_stop_with_budget(
+        pool,
+        lease,
+        driver,
+        subject,
+        role,
+        target,
+        Duration::from_secs(5),
+    )
+    .await
+}
+
+pub(crate) async fn force_stop_with_budget(
+    pool: &PgPool,
+    lease: &Lease,
+    driver: &dyn FoundryDriver,
+    subject: &str,
+    role: Role,
+    target: ForceStop<Uuid>,
+    idle_budget: Duration,
+) -> Result<(), LeaseError> {
+    if role != Role::Admin {
+        return Err(LeaseError::Forbidden);
+    }
+    let _lifecycle = lease.lifecycle.lock().await;
+    let mut transaction = pool.begin().await?;
+    let open = lock(&mut transaction, None).await?;
+    match (&target, &open) {
+        (ForceStop::Session { id }, Some(open)) if *id == open.id => {}
+        (ForceStop::Unmanaged, None) => {}
+        _ => return Err(LeaseError::Conflict),
+    }
+
+    let mut world = open.as_ref().and_then(|session| session.world_id.clone());
+    let mut shutdown_failed = false;
+    let mut restarted = false;
+    let mut mark_restarted_on_commit = None;
+    let result = async {
+        let control = lease.config.service.as_ref().ok_or(LeaseError::NotConfigured)?;
+        match lease.observe().await {
+            FoundryObservation::Active { world: observed } => {
+                // An active world invalidates any prior timeout's restart marker even
+                // if graceful shutdown succeeds and the subsequent restart fails.
+                lease.clear_restarted();
+                world = observed.or(world.take());
+                shutdown_failed = lease.shutdown().await.is_err();
+            }
+            FoundryObservation::Idle if open.is_none() => return Err(LeaseError::NotFound),
+            FoundryObservation::Unreachable if open.is_none() => return Err(LeaseError::Foundry),
+            _ => {}
+        }
+        if !control.restart().await {
+            return Err(LeaseError::Foundry);
+        }
+        restarted = true;
+        driver.clear_session().await;
+        lease.clear_adoption_attempt();
+        lease.bootstrap.lock().expect("lease bootstrap lock poisoned").clear();
+        if let Some(session) = &open {
+            // Persist cancellation intent once Foundry restarts so a slow boot
+            // cannot revert the lease back to Setup/Running or trigger a second restart.
+            sqlx::query(
+                "UPDATE game_session SET phase = 'ending', end_reason = 'admin_force_cancel' WHERE id = $1",
+            )
+            .bind(session.id)
+            .execute(&mut *transaction)
+            .await?;
+        }
+        match lease.confirm_idle_within(idle_budget).await {
+            PostRestart::Idle => {
+                if let Some(session) = &open {
+                    sqlx::query("UPDATE game_session SET ended_at = now() WHERE id = $1")
+                        .bind(session.id)
+                        .execute(&mut *transaction)
+                        .await?;
+                }
+                Ok(())
+            }
+            PostRestart::TimedOut => {
+                mark_restarted_on_commit = open.as_ref().map(|session| session.id);
+                Err(LeaseError::Foundry)
+            }
+            PostRestart::Active => {
+                // Invalidate any earlier timeout's restart marker immediately so a
+                // failed audit insert or commit cannot leave it behind.
+                lease.clear_restarted();
+                Err(LeaseError::Foundry)
+            }
+        }
+    }
+    .await;
+    insert_audit(
+        &mut *transaction,
+        Some(subject),
+        "session.force_stop",
+        result
+            .as_ref()
+            .map_or_else(|error: &LeaseError| error.code(), |()| "ok"),
+        json!({
+            "sessionId": open.as_ref().map(|session| session.id),
+            "priorPhase": open.as_ref().map(|session| session.phase),
+            "worldId": world,
+            "shutdownFailed": shutdown_failed,
+            "restarted": restarted,
+        }),
+    )
+    .await?;
+    transaction.commit().await?;
+    if restarted {
+        match mark_restarted_on_commit {
+            Some(id) => lease.mark_restarted(id),
+            None => lease.clear_restarted(),
+        }
+    }
+    result
 }
 
 /// Record holder activity; called by every authenticated broker request.
@@ -632,20 +807,30 @@ pub fn spawn_reconciler(
     });
 }
 
-async fn reconcile_once(
-    pool: &PgPool,
-    lease: &Lease,
-    driver: &LiveFoundryDriver,
-    config: &DriverConfig,
-) {
+#[cfg(test)]
+pub(crate) async fn reconcile_step(pool: &PgPool, lease: &Lease) {
+    let _lifecycle = lease.lifecycle.lock().await;
+    let _ = reconcile_lease_locked(pool, lease).await;
+}
+
+async fn reconcile_lease_locked(pool: &PgPool, lease: &Lease) -> Option<bool> {
     let open = match open(pool).await {
         Ok(open) => open,
         Err(error) => {
             tracing::warn!(%error, "failed to read the open Foundry Circle session");
-            return;
+            return None;
         }
     };
     let observed = lease.observe().await;
+    if open
+        .as_ref()
+        .is_some_and(|session| session.phase == SessionPhase::Ending)
+        && matches!(observed, FoundryObservation::Active { .. })
+    {
+        // Any world observed active after an earlier restart may have admitted
+        // sessions; require a fresh restart after shutdown before closing.
+        lease.clear_restarted();
+    }
     let restarted = open
         .as_ref()
         .is_some_and(|session| lease.restart_done(session.id));
@@ -655,25 +840,37 @@ async fn reconcile_once(
         tracing::debug!("a Foundry world is active with no open session");
         actions.retain(|action| *action != Action::Unmanaged);
     }
-    if !lease.enabled() {
-        if !actions.is_empty() {
-            tracing::debug!(
-                ?actions,
-                "the session lease is not configured; observing only"
-            );
+    let enabled = lease.enabled();
+    if !enabled {
+        // Closing a lease whose Foundry restart already succeeded needs no admin key.
+        actions.retain(|action| *action == Action::End);
+        if actions.is_empty() {
+            return None;
         }
-        return;
     }
     let Some(session) = open else {
-        driver.clear_session().await;
-        return;
+        return Some(false);
     };
     for action in actions {
         if let Err(error) = apply(pool, lease, &session, action).await {
             tracing::warn!(%error, "failed to apply a session lease action");
         }
     }
-    drive(pool, lease, driver, config).await;
+    enabled.then_some(true)
+}
+
+async fn reconcile_once(
+    pool: &PgPool,
+    lease: &Lease,
+    driver: &LiveFoundryDriver,
+    config: &DriverConfig,
+) {
+    let _lifecycle = lease.lifecycle.lock().await;
+    match reconcile_lease_locked(pool, lease).await {
+        Some(true) => drive(pool, lease, driver, config).await,
+        Some(false) => driver.clear_session().await,
+        None => {}
+    }
 }
 
 /// Keep the live driver in step with the lease: adopt an unadopted running
@@ -789,7 +986,10 @@ async fn apply(
             .await;
         }
         Action::Restart => {
-            let restarted = lease.restart().await;
+            let restarted = match &lease.config.service {
+                Some(control) => control.restart().await,
+                None => false,
+            };
             if restarted {
                 lease.mark_restarted(id);
             }
@@ -859,7 +1059,7 @@ async fn apply(
 
 async fn lock(
     transaction: &mut Transaction<'_, Postgres>,
-    id: Uuid,
+    id: Option<Uuid>,
 ) -> Result<Option<OpenSession>, sqlx::Error> {
     let row = sqlx::query(
         "SELECT s.id, s.holder, COALESCE(p.display_name, p.email, p.subject) AS holder_name,
@@ -867,7 +1067,7 @@ async fn lock(
                 EXISTS (SELECT 1 FROM adopted_worlds a WHERE a.world_id = s.world_id) AS adopted
            FROM game_session s
            JOIN principals p ON p.subject = s.holder
-          WHERE s.id = $1 AND s.ended_at IS NULL
+          WHERE ($1::uuid IS NULL OR s.id = $1) AND s.ended_at IS NULL
           FOR UPDATE OF s",
     )
     .bind(id)
@@ -935,14 +1135,26 @@ pub(crate) async fn insert_audit_for(
     .map(|_| ())
 }
 
+#[derive(serde::Deserialize)]
+struct StatusPayload {
+    active: bool,
+    #[serde(default)]
+    world: Option<String>,
+}
+
 /// The status payload mapping, separate from the request so it stays testable.
-fn observation(status: GameStatus) -> FoundryObservation {
-    if status.active {
-        FoundryObservation::Active {
+/// Lifecycle decisions require a JSON object with an explicit `active` boolean:
+/// a missing field or positional array never counts as proof that Foundry is idle.
+fn observation(body: &Value) -> FoundryObservation {
+    if !body.is_object() {
+        return FoundryObservation::Unreachable;
+    }
+    match serde_json::from_value::<StatusPayload>(body.clone()) {
+        Ok(status) if status.active => FoundryObservation::Active {
             world: status.world,
-        }
-    } else {
-        FoundryObservation::Idle
+        },
+        Ok(_) => FoundryObservation::Idle,
+        Err(_) => FoundryObservation::Unreachable,
     }
 }
 
@@ -1165,21 +1377,19 @@ mod tests {
     #[test]
     fn a_status_payload_maps_to_an_observation() {
         assert_eq!(
-            observation(GameStatus {
-                active: false,
-                ..GameStatus::default()
-            }),
+            observation(&json!({"active": false})),
             FoundryObservation::Idle
         );
         assert_eq!(
-            observation(GameStatus {
-                active: true,
-                world: Some("canary".into()),
-                ..GameStatus::default()
-            }),
+            observation(&json!({"active": true, "world": "canary"})),
             FoundryObservation::Active {
                 world: Some("canary".into())
             }
+        );
+        assert_eq!(observation(&json!({})), FoundryObservation::Unreachable);
+        assert_eq!(
+            observation(&json!([false, null])),
+            FoundryObservation::Unreachable
         );
     }
 
@@ -1264,5 +1474,47 @@ mod tests {
         assert_eq!(value["isHolder"], true);
         assert!(value["startedAt"].is_string());
         assert!(!view(&open, "someone-else").is_holder);
+    }
+
+    #[test]
+    fn from_env_keeps_the_default_systemctl_fallback() {
+        let lease = Lease::from_env("http://127.0.0.1:8030");
+        let service = lease
+            .config
+            .service
+            .as_ref()
+            .expect("default service control");
+        if std::env::var_os("FOUNDRY_CIRCLE_SYSTEMCTL").is_none() {
+            assert_eq!(service.systemctl, "systemctl");
+        }
+        if std::env::var_os("FOUNDRY_CIRCLE_RESTART_UNIT").is_none() {
+            assert_eq!(service.restart_unit, "foundryvtt.service");
+        }
+    }
+
+    #[tokio::test]
+    async fn confirm_idle_bounds_a_hanging_status_endpoint() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (_stream, _) = listener.accept().await.unwrap();
+            std::future::pending::<()>().await;
+        });
+        let lease = Lease::test_config(
+            &format!("http://{addr}"),
+            PathBuf::from("/nonexistent"),
+            Some("true"),
+        );
+        let started = Instant::now();
+        assert_eq!(
+            lease.confirm_idle_within(Duration::from_millis(200)).await,
+            PostRestart::TimedOut
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "hanging status poll exceeded the single budget: {:?}",
+            started.elapsed()
+        );
+        server.abort();
     }
 }

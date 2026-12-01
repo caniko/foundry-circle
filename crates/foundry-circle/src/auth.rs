@@ -240,6 +240,29 @@ impl AuthState {
             LoginHost::Play => self.play_client.as_deref(),
         }
     }
+
+    #[cfg(test)]
+    pub(crate) async fn test_state(issuer: &str) -> Self {
+        let client = OidcClient::discover(OidcConfig {
+            issuer: issuer.into(),
+            client_id: "foundry-circle-test".into(),
+            redirect_uri: format!("{issuer}/api/auth/oidc/callback"),
+            scopes: vec!["openid".into()],
+        })
+        .await
+        .unwrap();
+        Self {
+            client: Arc::new(client),
+            play_client: None,
+            play_base_url: None,
+            access_group: "foundry-circle-users".into(),
+            admin_group: "foundry-circle-admins".into(),
+            gm_group: Some("foundry-circle-gms".into()),
+            session_ttl: Duration::from_secs(60),
+            stashed_tokens: TokenStash::default(),
+            session_locks: SessionLocks::default(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

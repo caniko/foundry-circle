@@ -18,7 +18,7 @@ use tower_http::{compression::CompressionLayer, limit::RequestBodyLimitLayer, tr
 use uuid::Uuid;
 
 use crate::{
-    ConsoleData, ConsoleView, LiveGame, Role, SessionPhase, SessionUser,
+    ConsoleData, ConsoleView, ForceStop, LiveGame, Role, SessionPhase, SessionUser,
     driver::{FakeDriver, FoundryDriver, WorldError, WorldOp, WorldState},
 };
 
@@ -58,7 +58,7 @@ pub struct ConsoleLinks {
     pub foundry_url: Option<String>,
     /// Gameplay origin; the lobby links to `<play_url>/join`.
     pub play_url: Option<String>,
-    /// Platform origin; GMs get `<platform_url>/setup`.
+    /// Platform origin for redirects and same-origin console mutations.
     pub platform_url: Option<String>,
 }
 
@@ -312,6 +312,7 @@ fn api_routes(state: AppState) -> Router {
         .route("/api/v1/session", get(session_status).post(session_start))
         .route("/api/v1/session/setup", post(session_setup))
         .route("/api/v1/session/stop", post(session_stop))
+        .route("/api/v1/session/force-stop", post(session_force_stop))
         .route(
             "/api/v1/admin/principals/{subject}/revoke",
             post(revoke_principal),
@@ -536,9 +537,7 @@ pub async fn console_view() -> ConsoleView {
     let session = open
         .as_ref()
         .map(|open| session::view(open, &principal.subject));
-    let holder_setup = open
-        .as_ref()
-        .is_some_and(|open| open.phase == SessionPhase::Setup && open.holder == principal.subject);
+    let play_setup_url = setup_link(session.as_ref(), role, links);
     let adoption_pending = open
         .as_ref()
         .is_some_and(|open| open.phase == SessionPhase::Running && !open.adopted);
@@ -556,12 +555,7 @@ pub async fn console_view() -> ConsoleView {
         role,
         game,
         join_url: join(&links.play_url, "/_circle/enter"),
-        setup_url: (role != Role::Player)
-            .then(|| join(&links.platform_url, "/setup"))
-            .flatten(),
-        play_setup_url: holder_setup
-            .then(|| join(&links.play_url, "/_circle/setup"))
-            .flatten(),
+        play_setup_url,
         world_state: state.driver.world_state(),
         database: state.database.is_ready().await,
         can_start_session: session::may_start(role) && session.is_none() && !unmanaged,
@@ -570,6 +564,21 @@ pub async fn console_view() -> ConsoleView {
         adoption_pending,
         session_users,
     }))
+}
+
+pub(crate) fn setup_link(
+    session: Option<&crate::SessionView>,
+    role: Role,
+    links: &ConsoleLinks,
+) -> Option<String> {
+    let open = session?;
+    if open.phase == SessionPhase::Setup
+        && session::may_operate(open.is_holder, role == Role::Admin)
+    {
+        join(&links.play_url, "/_circle/setup")
+    } else {
+        None
+    }
 }
 
 /// Every principal with an unrevoked, unexpired session, for the admin's
@@ -698,6 +707,30 @@ pub async fn console_stop(id: &str) -> Option<String> {
         is_admin: principal.is_admin(&auth.admin_group),
     };
     session::stop(&pool, &state.lease, id, caller, "stop")
+        .await
+        .err()
+        .map(|error| lease_code(error).to_owned())
+}
+
+pub(crate) async fn console_force_stop(target: ForceStop) -> Option<String> {
+    let Some((state, principal)) = console_actor() else {
+        return Some("not_signed_in".into());
+    };
+    let Some(auth) = state.auth.as_ref() else {
+        return Some("not_signed_in".into());
+    };
+    let role = principal.role(&auth.admin_group, auth.gm_group.as_deref());
+    if role != Role::Admin {
+        return Some("permission_denied".into());
+    }
+    let target = match target {
+        ForceStop::Session { id } => match Uuid::parse_str(&id) {
+            Ok(id) => ForceStop::Session { id },
+            Err(_) => return Some("session_not_found".into()),
+        },
+        ForceStop::Unmanaged => ForceStop::Unmanaged,
+    };
+    force_stop_request(state, principal.subject, role, target)
         .await
         .err()
         .map(|error| lease_code(error).to_owned())
@@ -900,6 +933,51 @@ async fn session_stop(
             .into_response(),
         Err(error) => lease_response(error),
     }
+}
+
+/// JSON body: `{"target":"session","id":"<uuid>"}` or `{"target":"unmanaged"}`.
+async fn session_force_stop(
+    State(state): State<AppState>,
+    Extension(principal): Extension<auth::Principal>,
+    Json(target): Json<ForceStop<Uuid>>,
+) -> Response {
+    let Some(auth) = state.auth.as_ref() else {
+        return oidc_not_configured();
+    };
+    let role = principal.role(&auth.admin_group, auth.gm_group.as_deref());
+    if role != Role::Admin {
+        return permission_denied();
+    }
+    match force_stop_request(state, principal.subject, role, target).await {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(error) => lease_response(error),
+    }
+}
+
+async fn force_stop_request(
+    state: AppState,
+    subject: String,
+    role: Role,
+    target: ForceStop<Uuid>,
+) -> Result<(), session::LeaseError> {
+    let pool = state.database.pool().await.ok_or(sqlx::Error::PoolClosed)?;
+    // Finish the restart and write its audit even if the caller disconnects.
+    tokio::spawn(async move {
+        session::force_stop(
+            &pool,
+            &state.lease,
+            state.driver.as_ref(),
+            &subject,
+            role,
+            target,
+        )
+        .await
+    })
+    .await
+    .unwrap_or_else(|error| {
+        tracing::error!(%error, "Foundry force-stop task failed");
+        Err(session::LeaseError::Foundry)
+    })
 }
 
 /// `POST /api/v1/admin/principals/{subject}/revoke`: an admin revokes every
@@ -1370,6 +1448,10 @@ async fn command(
 }
 
 #[cfg(test)]
+#[path = "session_api_tests.rs"]
+mod session_api_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -1566,6 +1648,9 @@ mod tests {
                 .body(Body::from(
                     r#"{"id":"0b6f4c2e-0000-4000-8000-000000000000"}"#,
                 )),
+            Request::post("/api/v1/session/force-stop")
+                .header("content-type", "application/json")
+                .body(Body::from(r#"{"target":"unmanaged"}"#)),
             Request::post("/api/v1/admin/principals/someone/revoke")
                 .header("content-type", "application/json")
                 .body(Body::from("{}")),

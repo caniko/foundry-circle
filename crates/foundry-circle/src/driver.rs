@@ -156,6 +156,11 @@ pub trait FoundryDriver: Send + Sync {
         self.snapshot().state
     }
 
+    #[cfg(feature = "server")]
+    fn clear_session(&self) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
+        Box::pin(std::future::ready(()))
+    }
+
     /// Drivers that only report state answer every operation as not ready.
     fn call(
         &self,
@@ -705,6 +710,7 @@ mod live {
     use std::{
         env,
         path::PathBuf,
+        pin::Pin,
         sync::{
             Arc, RwLock,
             atomic::{AtomicU64, Ordering},
@@ -915,6 +921,10 @@ mod live {
     }
 
     impl FoundryDriver for LiveFoundryDriver {
+        fn clear_session(&self) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
+            Box::pin(LiveFoundryDriver::clear_session(self))
+        }
+
         fn snapshot(&self) -> WorldSnapshot {
             self.snapshot
                 .read()

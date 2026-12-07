@@ -144,6 +144,9 @@
           # Driver tests run the fixed Foundry scripts under node; check inputs
           # stay out of the package's runtime closure.
           nativeCheckInputs = [pkgs.nodejs pkgs.postgresql];
+          preCheck = ''
+            export SSL_CERT_FILE="${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt"
+          '';
         }));
       fetchPackage = cacheRust (toolchain.craneLib.buildPackage (commonArgs
         // {

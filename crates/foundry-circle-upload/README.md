@@ -50,16 +50,16 @@ HTTPS (`https`) is required; plain `http` is accepted only for `localhost` or
 ## Push assets
 
 ```bash
-foundry-circle-upload push tokens/guard-red.png
+foundry-circle-upload push --kind token tokens/guard-red.png
 foundry-circle-upload push --kind map --grid-px 100 maps/crypt.png
-foundry-circle-upload push --dry-run tokens/*.png
+foundry-circle-upload push --kind token --dry-run tokens/*.png
 ```
 
 `push` stages each converted file in a temporary directory, uploads it and
 prints its Foundry data-relative path:
 
 ```
-tokens/guard-red.png -> tokens/guard-red.webp
+tokens/guard-red.png -> <prefix>/tokens/guard-red.webp
 ```
 
 | Flag                                      | Meaning                                                                                                                            |
@@ -86,8 +86,9 @@ Conversion follows the Foundry media guide:
 
 - Supply south-facing (down) token art. Conversion resizes and pads, but
   doesn't rotate or redraw.
-- Use a drawn grid or let Foundry draw one. Conversion preserves any existing
-  grid and its offset: snapping starts in the top-left corner.
+- Prefer maps without a baked-in grid so Foundry can draw one cleanly;
+  conversion scales the image and snaps dimensions to whole grid cells from the
+  top-left corner without aligning any drawn grid.
 - No lossy re-encoding of lossy sources: WebP tiles and artwork copy unchanged;
   MP3 stays MP3.
 

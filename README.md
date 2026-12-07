@@ -13,12 +13,13 @@ state; Foundry remains authoritative for world documents.
 The broker provides health and discovery endpoints, a typed driver interface,
 OIDC login, PostgreSQL-backed sessions and a capability registry.
 `/api/v1/readyz` returns `200` when PostgreSQL is ready or `503` otherwise.
-It reports the world lifecycle separately; world operations return
-`world_not_ready` until the world is ready.
+It reports the world lifecycle separately; live driver world operations return
+`world_not_ready` until the world is ready (idempotent command replay can still
+return a cached `200`).
 
-GMs and admins can read `actors`, `scenes`, `messages`, `playlists` and `tables`
-via `GET /api/v1/world/documents/{collection}` or
-`GET /api/v1/world/documents/{collection}/{id}`. Admins can send `chat.create`,
+Admins and the GM who holds the active session lease can read `actors`, `scenes`,
+`messages`, `playlists` and `tables` via `GET /api/v1/world/documents/{collection}`
+or `GET /api/v1/world/documents/{collection}/{id}` (other GMs get `403`). Admins can send `chat.create`,
 `dice.roll`, `scene.activate`, `combat.update` and `playlist.control` to
 `POST /api/v1/world/commands`; each needs an `idempotencyKey`. Events and
 JSON-patch mutations are not implemented.
@@ -216,9 +217,9 @@ Cookie: foundry_circle_session=<token>
 
 GM and admin uploads only. Set `kind` to `token`, `map`, `tile`, `artwork` or
 `audio`. Send at most 100 MiB as exactly `application/octet-stream` (no
-cross-origin forms). Both sides enforce media-oxide policy:
-`[a-z0-9]+(-[a-z0-9]+)*` names, allowed extensions by kind and matching magic
-bytes. SVG requires UTF-8, an `<svg>` root and no script, entity or JavaScript URL.
+cross-origin forms). Both sides enforce media-oxide naming
+(`[a-z0-9]+(-[a-z0-9]+)*`) and allowed extensions by kind, and the broker also
+validates matching magic bytes on upload. SVG requires UTF-8, an `<svg>` root and no script, entity or JavaScript URL.
 
 Errors return JSON `{"error":"<code>"}`. Existing names aren't overwritten:
 `409` `{"error":"asset_exists"}`. Success returns the served Foundry path:

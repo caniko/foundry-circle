@@ -224,9 +224,9 @@ validates matching magic bytes on upload. SVG requires UTF-8, an `<svg>` root an
 Asset validation errors return JSON `{"error":"<code>"}` (oversized bodies over
 100 MiB may be rejected before the handler with a plain-text `413`). Existing
 names aren't overwritten: `409` `{"error":"asset_exists"}`. Success returns the served Foundry path:
-`201` `{"path":"<prefix>/<kind>/<name>"}`.
+`201` `{"path":"<prefix>/<kind-directory>/<name>"}`.
 
-Uploads land in `FOUNDRY_CIRCLE_ASSETS_DIR/<kind>/<name>`. Foundry mounts
+Uploads land in `FOUNDRY_CIRCLE_ASSETS_DIR/<kind-directory>/<name>`. Foundry mounts
 `FOUNDRY_CIRCLE_ASSETS_DIR` read-only at
 `<Foundry data dir>/Data/<FOUNDRY_CIRCLE_ASSETS_PREFIX>`.
 `services.foundry-circle.assets` sets both variables; without them uploads

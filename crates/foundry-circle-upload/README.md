@@ -29,8 +29,9 @@ foundry-circle-upload login --server https://foundry.example.com
 ```
 
 The client listens on a random `127.0.0.1` port, always prints the authorization
-URL, tries to open your browser, and waits five minutes for the redirect; manual
-sign-in works on machines without a browser. After Rauthy login, the client
+URL, tries to open your browser, and waits five minutes for the redirect; on a
+machine without a browser, forward that loopback callback port from the host
+running the browser. After Rauthy login, the client
 saves the session to `$XDG_CONFIG_HOME/foundry-circle/session.json` (mode 0600),
 `~/Library/Application Support/foundry-circle/session.json` on macOS, or
 `%APPDATA%\foundry-circle\session.json` on Windows.
@@ -40,9 +41,10 @@ foundry-circle-upload whoami    # server, expiry, and the signed-in principal
 foundry-circle-upload logout    # delete the local copy of the session
 ```
 
-`logout` deletes only the local copy. The server session lasts until expiry or
-admin revocation. A command using an expired session fails and asks you to sign
-in again.
+`logout` deletes only the local copy and does not itself revoke the server
+session (a browser logout or admin revocation invalidates sessions server-side).
+A command using an expired or revoked session fails and asks you to sign in
+again.
 
 HTTPS (`https`) is required; plain `http` is accepted only for `localhost` or
 `127.0.0.1` (for local development without TLS).

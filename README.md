@@ -221,8 +221,9 @@ cross-origin forms). Both sides enforce media-oxide naming
 (`[a-z0-9]+(-[a-z0-9]+)*`) and allowed extensions by kind, and the broker also
 validates matching magic bytes on upload. SVG requires UTF-8, an `<svg>` root and no script, entity or JavaScript URL.
 
-Errors return JSON `{"error":"<code>"}`. Existing names aren't overwritten:
-`409` `{"error":"asset_exists"}`. Success returns the served Foundry path:
+Asset validation errors return JSON `{"error":"<code>"}` (oversized bodies over
+100 MiB may be rejected before the handler with a plain-text `413`). Existing
+names aren't overwritten: `409` `{"error":"asset_exists"}`. Success returns the served Foundry path:
 `201` `{"path":"<prefix>/<kind>/<name>"}`.
 
 Uploads land in `FOUNDRY_CIRCLE_ASSETS_DIR/<kind>/<name>`. Foundry mounts

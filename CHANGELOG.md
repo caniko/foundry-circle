@@ -4,6 +4,9 @@ All notable changes to Foundry Circle are documented here.
 
 ## [Unreleased]
 
+- Show the token size range, default grid size and audio bitrate range in the
+  desktop uploader instead of placeholder names.
+
 ## [0.1.0] - 2026-11-21
 
 - Enable the installed companion module automatically on catalog sync and reload the broker page.

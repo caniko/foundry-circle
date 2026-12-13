@@ -155,11 +155,11 @@ kit categories ("any holy symbol") to the player; the test lists them in the
 report.
 
 ```sh
-FOUNDRY_ACCEPTANCE_FOUNDRY=<foundryvtt package>/bin/foundryvtt \
-FOUNDRY_ACCEPTANCE_DND5E=<foundry-system-dnd5e-6.1.0 package> \
-FOUNDRY_ACCEPTANCE_LICENSE=<a copy of the host's Config/license.json> \
-FOUNDRY_CHROMIUM=<chromium>/bin/chromium \
-FOUNDRY_ACCEPTANCE_REPORT_DIR=<evidence dir> \
+FOUNDRY_ACCEPTANCE_FOUNDRY="<foundryvtt package>/bin/foundryvtt" \
+FOUNDRY_ACCEPTANCE_DND5E="<foundry-system-dnd5e-6.1.0 package>" \
+FOUNDRY_ACCEPTANCE_LICENSE="<a copy of the host's Config/license.json>" \
+FOUNDRY_CHROMIUM="<chromium>/bin/chromium" \
+FOUNDRY_ACCEPTANCE_REPORT_DIR="<evidence dir>" \
 cargo test -p foundry-circle --all-features --lib -- --ignored --exact acceptance::live::c4_c5
 ```
 

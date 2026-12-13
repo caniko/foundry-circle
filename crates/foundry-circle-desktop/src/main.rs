@@ -591,7 +591,7 @@ fn options_panel(mut uploader: Uploader) -> Element {
                 Field {
                     id: "token-px".to_string(),
                     label: "Token side (px)".to_string(),
-                    hint: "{TOKEN_PX_MIN}-{TOKEN_PX_MAX} px, square.".to_string(),
+                    hint: format!("{TOKEN_PX_MIN}-{TOKEN_PX_MAX} px, square."),
                     input {
                         id: "token-px",
                         name: "token-px",
@@ -614,7 +614,7 @@ fn options_panel(mut uploader: Uploader) -> Element {
                 Field {
                     id: "grid-px".to_string(),
                     label: "Map grid cell (px)".to_string(),
-                    hint: "One Foundry grid square; {GRID_PX_DEFAULT} px matches the default scenes.".to_string(),
+                    hint: format!("One Foundry grid square; {GRID_PX_DEFAULT} px matches the default scenes."),
                     input {
                         id: "grid-px",
                         name: "grid-px",
@@ -651,7 +651,7 @@ fn options_panel(mut uploader: Uploader) -> Element {
                 Field {
                     id: "audio-kbps".to_string(),
                     label: "Audio bitrate (kbps)".to_string(),
-                    hint: "{AUDIO_KBPS_MIN}-{AUDIO_KBPS_MAX} kbps.".to_string(),
+                    hint: format!("{AUDIO_KBPS_MIN}-{AUDIO_KBPS_MAX} kbps."),
                     input {
                         id: "audio-kbps",
                         name: "audio-kbps",

@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Show the token size range, default grid size and audio bitrate range in the
+  desktop uploader instead of placeholder names.
+
 ## [0.2.0] - 2026-12-13
 
 - Fix Rauthy sign-in with EdDSA tokens and enforce session revocation on the play host.

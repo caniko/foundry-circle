@@ -1,8 +1,20 @@
 # Changelog
 
-All notable changes to Foundry Circle are documented here.
+All notable changes to this project will be documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
+
+## [0.2.0] - 2026-12-13
+
+- Fix Rauthy sign-in with EdDSA tokens and enforce session revocation on the play host.
+- Load console styles and scripts under `/api/assets`. Admins can now return
+  to Setup or force-stop a stuck session even when another GM holds it.
+- Read Foundry acquisition markers without calling Nix from its own pre-build hook.
+- Sign the release checksums with Minisign and publish Sigstore signatures
+  and provenance for the Linux, macOS and Windows archives.
 
 ## [0.1.0] - 2026-11-21
 

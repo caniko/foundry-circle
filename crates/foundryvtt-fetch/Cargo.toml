@@ -8,9 +8,14 @@ authors.workspace = true
 description = "Credential-safe Foundry VTT release acquisition and archive validation"
 readme = "README.md"
 repository = "https://github.com/caniko/foundry-circle"
+documentation = "https://docs.rs/foundryvtt-fetch"
+include = ["src/**", "README.md"]
 keywords = ["foundryvtt", "nix", "provenance"]
 categories = ["command-line-utilities", "filesystem"]
 publish = true
+
+[package.metadata.docs.rs]
+targets = ["x86_64-unknown-linux-gnu"]
 
 [lib]
 name = "foundryvtt_fetch"

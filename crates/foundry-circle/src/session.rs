@@ -29,6 +29,10 @@ use crate::{ForceStop, Role, SessionHolder, SessionPhase, SessionView};
 /// A holder absent for this long loses the lease (D3).
 const ABSENCE_MINUTES: i64 = 30;
 const POLL_SECONDS: u64 = 5;
+/// Minimum interval between `game_session.last_seen` presence updates per
+/// subject so a burst of parallel asset requests does not flood PostgreSQL.
+const TOUCH_INTERVAL: Duration = Duration::from_secs(30);
+const MAX_TOUCH_ENTRIES: usize = 256;
 
 /// What the loopback `/api/status` poll says about Foundry.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -144,6 +148,10 @@ pub struct Lease {
     config: Arc<LeaseConfig>,
     /// Keep starts, Setup handoffs and reconciliation out of an emergency restart.
     pub(super) lifecycle: Arc<tokio::sync::Mutex<()>>,
+    /// Serialize `/_circle/enter` in memory before opening a PostgreSQL
+    /// transaction so simultaneous player joins never exhaust the pool while
+    /// waiting on the `game_session` row lock.
+    pub(super) enter_lock: Arc<tokio::sync::Mutex<()>>,
     /// Session whose restart already succeeded; the next idle poll ends it.
     restarted: Arc<Mutex<Option<Uuid>>>,
     /// The broker's own admin session for adoption, keyed by lease id. It is
@@ -152,6 +160,11 @@ pub struct Lease {
     /// The last adoption attempt, so a failing world does not start a
     /// Chromium every poll.
     adoption_attempt: Arc<Mutex<Option<(Uuid, Instant)>>>,
+    /// Last presence write per subject, throttling `last_seen` updates.
+    last_touch: Arc<Mutex<HashMap<String, Instant>>>,
+    /// Dedicated cookie-storing client for `/api/status` polls so Foundry
+    /// reuses one Express session instead of minting a new one every 5 s.
+    status_client: reqwest::Client,
 }
 
 #[derive(Debug)]
@@ -176,9 +189,12 @@ impl Default for Lease {
                 service: None,
             }),
             lifecycle: Default::default(),
+            enter_lock: Default::default(),
             restarted: Arc::new(Mutex::new(None)),
             bootstrap: Arc::new(Mutex::new(HashMap::new())),
             adoption_attempt: Arc::new(Mutex::new(None)),
+            last_touch: Arc::new(Mutex::new(HashMap::new())),
+            status_client: status_client(),
         }
     }
 }
@@ -220,10 +236,7 @@ impl Lease {
                         .unwrap_or_else(|| "systemctl".into()),
                 }),
             }),
-            lifecycle: Default::default(),
-            restarted: Arc::new(Mutex::new(None)),
-            bootstrap: Arc::new(Mutex::new(HashMap::new())),
-            adoption_attempt: Arc::new(Mutex::new(None)),
+            ..Self::default()
         }
     }
 
@@ -247,7 +260,12 @@ impl Lease {
         let Some(base) = self.config.base_url.as_deref() else {
             return FoundryObservation::Unreachable;
         };
-        let Ok(response) = client().get(format!("{base}/api/status")).send().await else {
+        let Ok(response) = self
+            .status_client
+            .get(format!("{base}/api/status"))
+            .send()
+            .await
+        else {
             return FoundryObservation::Unreachable;
         };
         if !response.status().is_success() {
@@ -553,6 +571,7 @@ pub async fn start(pool: &PgPool, lease: &Lease, subject: &str) -> Result<OpenSe
     )
     .await?;
     transaction.commit().await?;
+    lease.clear_touch();
     open(pool).await?.ok_or(LeaseError::NotFound)
 }
 
@@ -766,26 +785,57 @@ pub(crate) async fn force_stop_with_budget(
             Some(id) => lease.mark_restarted(id),
             None => lease.clear_restarted(),
         }
+        lease.clear_touch();
     }
     result
 }
 
-/// Record holder activity; called by every authenticated broker request.
-/// Best effort and detached: `/_circle/enter` holds the lease row lock across
-/// its Foundry round trips, and presence must never stall the gate behind it.
-pub async fn touch(pool: &PgPool, subject: &str) {
-    let (pool, subject) = (pool.clone(), subject.to_owned());
-    tokio::spawn(async move {
-        if let Err(error) = sqlx::query(
-            "UPDATE game_session SET last_seen = now() WHERE ended_at IS NULL AND holder = $1",
-        )
-        .bind(&subject)
-        .execute(&pool)
-        .await
-        {
-            tracing::warn!(%error, "failed to record Foundry Circle session activity");
+impl Lease {
+    /// Record holder activity; called by authenticated broker requests.
+    /// Throttled per subject and detached so a burst of parallel Foundry asset
+    /// loads does not contend on the single `game_session` row or pool.
+    pub async fn touch(&self, pool: &PgPool, subject: &str) {
+        if !self.touch_due(subject, Instant::now()) {
+            return;
         }
-    });
+        let (pool, subject) = (pool.clone(), subject.to_owned());
+        tokio::spawn(async move {
+            if let Err(error) = sqlx::query(
+                "UPDATE game_session SET last_seen = now() WHERE ended_at IS NULL AND holder = $1",
+            )
+            .bind(&subject)
+            .execute(&pool)
+            .await
+            {
+                tracing::warn!(%error, "failed to record Foundry Circle session activity");
+            }
+        });
+    }
+
+    fn touch_due(&self, subject: &str, now: Instant) -> bool {
+        let mut touches = self
+            .last_touch
+            .lock()
+            .expect("lease touch throttle lock poisoned");
+        if touches
+            .get(subject)
+            .is_some_and(|at| now.saturating_duration_since(*at) < TOUCH_INTERVAL)
+        {
+            return false;
+        }
+        if touches.len() >= MAX_TOUCH_ENTRIES {
+            touches.retain(|_, at| now.saturating_duration_since(*at) < TOUCH_INTERVAL);
+        }
+        touches.insert(subject.to_owned(), now);
+        true
+    }
+
+    fn clear_touch(&self) {
+        self.last_touch
+            .lock()
+            .expect("lease touch throttle lock poisoned")
+            .clear();
+    }
 }
 
 /// Drive the lease from the same `/api/status` poll the lobby uses. Runs
@@ -1026,6 +1076,7 @@ async fn apply(
             lease.clear_restarted();
             lease.forget_bootstrap(id);
             lease.clear_adoption_attempt();
+            lease.clear_touch();
         }
         Action::AbsentStop => {
             let mut transaction = pool.begin().await?;
@@ -1180,6 +1231,16 @@ fn client() -> &'static reqwest::Client {
             .build()
             .unwrap_or_default()
     })
+}
+
+/// Status polls reuse a single Express session cookie rather than minting a
+/// fresh Foundry session every 5 seconds.
+fn status_client() -> reqwest::Client {
+    reqwest::Client::builder()
+        .cookie_store(true)
+        .timeout(Duration::from_secs(3))
+        .build()
+        .unwrap_or_default()
 }
 
 /// The admin login must not follow Foundry's redirect: its reply carries the
@@ -1516,5 +1577,57 @@ mod tests {
             started.elapsed()
         );
         server.abort();
+    }
+
+    #[test]
+    fn touch_due_throttles_bursts_per_subject_and_resets_on_clear() {
+        let lease = Lease::default();
+        let start = Instant::now();
+        assert!(lease.touch_due("gm-1", start));
+        assert!(!lease.touch_due("gm-1", start + Duration::from_secs(1)));
+        assert!(!lease.touch_due("gm-1", start + TOUCH_INTERVAL - Duration::from_secs(1)));
+        assert!(lease.touch_due("gm-2", start + Duration::from_secs(1)));
+        assert!(lease.touch_due("gm-1", start + TOUCH_INTERVAL));
+        lease.clear_touch();
+        assert!(lease.touch_due("gm-1", start + TOUCH_INTERVAL));
+    }
+
+    #[tokio::test]
+    async fn observe_reuses_foundry_status_session_cookie() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let mut saw_cookie = Vec::new();
+            for i in 0..2 {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut buf = [0u8; 2048];
+                let n = stream.read(&mut buf).await.unwrap();
+                let req = String::from_utf8_lossy(&buf[..n]).to_ascii_lowercase();
+                saw_cookie.push(req.contains("cookie: session=poll-reuse-1"));
+                let body = r#"{"active":false}"#;
+                let set_cookie = if i == 0 {
+                    "Set-Cookie: session=poll-reuse-1; Path=/; HttpOnly; SameSite=Strict\r\n"
+                } else {
+                    ""
+                };
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n{set_cookie}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                stream.write_all(response.as_bytes()).await.unwrap();
+            }
+            saw_cookie
+        });
+        let lease = Lease::test_config(
+            &format!("http://{addr}"),
+            PathBuf::from("/nonexistent"),
+            Some("true"),
+        );
+        assert_eq!(lease.observe().await, FoundryObservation::Idle);
+        assert_eq!(lease.observe().await, FoundryObservation::Idle);
+        let saw_cookie = server.await.unwrap();
+        assert_eq!(saw_cookie, vec![false, true]);
     }
 }

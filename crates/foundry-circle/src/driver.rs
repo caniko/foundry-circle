@@ -1013,6 +1013,7 @@ mod live {
         static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
         let client = CLIENT.get_or_init(|| {
             reqwest::Client::builder()
+                .cookie_store(true)
                 .timeout(Duration::from_secs(3))
                 .build()
                 .unwrap_or_default()

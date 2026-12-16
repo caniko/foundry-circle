@@ -1125,7 +1125,7 @@ pub async fn require_session(
         }
     };
     // Every authenticated request from the holder counts as presence (D3).
-    session::touch(&pool, &principal.subject).await;
+    state.lease.touch(&pool, &principal.subject).await;
     request.extensions_mut().insert(principal);
     next.run(request).await
 }
@@ -1151,7 +1151,7 @@ pub async fn optional_session(
         match revalidate(auth, &pool, &row).await {
             Revalidated::Valid(principal) => {
                 // Console use by the holder counts as presence too (D3).
-                session::touch(&pool, &principal.subject).await;
+                state.lease.touch(&pool, &principal.subject).await;
                 request.extensions_mut().insert(principal);
             }
             Revalidated::Revoked => {

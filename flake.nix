@@ -571,6 +571,7 @@
             buildInputs = desktopBuildInputs;
           }));
         foundry-package-fixture = packageFixture;
+        foundry-circle-module = foundryModule;
         foundry-module = import ./nix/tests/module.nix {
           inherit nixpkgs pkgs;
         };

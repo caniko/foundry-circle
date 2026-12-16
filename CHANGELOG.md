@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Show the token size range, default grid size and audio bitrate range in the
   desktop uploader instead of placeholder names.
+- Increase the PostgreSQL pool size, throttle `game_session.last_seen` updates,
+  serialize concurrent `/_circle/enter` joins before opening database
+  transactions, and reuse one Express session cookie across `/api/status` polls.
 
 ## [0.2.0] - 2026-12-13
 

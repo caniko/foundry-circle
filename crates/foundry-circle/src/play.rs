@@ -236,7 +236,7 @@ pub async fn gate(State(state): State<AppState>, headers: HeaderMap) -> Response
             if facts.is_holder
                 && let Some(principal) = principal.as_ref()
             {
-                session::touch(&pool, &principal.subject).await;
+                state.lease.touch(&pool, &principal.subject).await;
             }
             StatusCode::OK.into_response()
         }
@@ -410,8 +410,10 @@ pub async fn enter(State(state): State<AppState>, headers: HeaderMap) -> Respons
         .clone()
         .or_else(|| principal.email.clone())
         .unwrap_or_else(|| principal.subject.clone());
-    // The entry locks the lease row and decides the role from it; the `open`
-    // read above is only the fast path to a redirect.
+    // Serialize simultaneous player joins in memory before opening a
+    // PostgreSQL transaction, then lock the lease row inside `adoption::enter`
+    // so the role is decided from the locked row.
+    let _enter = state.lease.enter_lock.lock().await;
     let (session_id, is_holder) = match adoption::enter(
         &pool,
         state.driver.as_ref(),
@@ -430,7 +432,7 @@ pub async fn enter(State(state): State<AppState>, headers: HeaderMap) -> Respons
         }
     };
     if is_holder {
-        session::touch(&pool, &principal.subject).await;
+        state.lease.touch(&pool, &principal.subject).await;
     }
     handoff_page(
         &session_id,

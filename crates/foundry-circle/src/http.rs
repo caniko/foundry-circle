@@ -120,7 +120,8 @@ impl DatabaseState {
                     }
                 } else if let Some(database_url) = database_url(&url, url_file.as_ref()) {
                     match PgPoolOptions::new()
-                        .max_connections(5)
+                        .max_connections(24)
+                        .acquire_timeout(Duration::from_secs(5))
                         .connect(&database_url)
                         .await
                     {
@@ -446,6 +447,7 @@ async fn live_game(foundry_url: Option<&str>) -> LiveGame {
     };
     let client = CLIENT.get_or_init(|| {
         reqwest::Client::builder()
+            .cookie_store(true)
             .timeout(Duration::from_secs(3))
             .build()
             .unwrap_or_default()

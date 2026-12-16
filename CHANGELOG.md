@@ -7,14 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-16
+
+- Reuse play-session and lease facts during scene loads without extending
+  the five-second identity check. Lease changes and logout clear the cache.
 - Show the token size range, default grid size and audio bitrate range in the
   desktop uploader instead of placeholder names.
 - Increase the PostgreSQL pool size, throttle `game_session.last_seen` updates,
   serialize concurrent `/_circle/enter` joins before opening database
   transactions, and reuse one Express session cookie across `/api/status` polls.
-
-## [0.2.0] - 2026-12-13
-
 - Fix Rauthy sign-in with EdDSA tokens and enforce session revocation on the play host.
 - Load console styles and scripts under `/api/assets`. Admins can now return
   to Setup or force-stop a stuck session even when another GM holds it.

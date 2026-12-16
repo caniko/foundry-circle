@@ -146,6 +146,7 @@ pub const fn may_operate(is_holder: bool, is_admin: bool) -> bool {
 #[derive(Clone)]
 pub struct Lease {
     config: Arc<LeaseConfig>,
+    pub(super) gate: Arc<super::play::GateCache>,
     /// Keep starts, Setup handoffs and reconciliation out of an emergency restart.
     pub(super) lifecycle: Arc<tokio::sync::Mutex<()>>,
     /// Serialize `/_circle/enter` in memory before opening a PostgreSQL
@@ -188,6 +189,7 @@ impl Default for Lease {
                 admin_password_file: None,
                 service: None,
             }),
+            gate: Default::default(),
             lifecycle: Default::default(),
             enter_lock: Default::default(),
             restarted: Arc::new(Mutex::new(None)),
@@ -200,6 +202,15 @@ impl Default for Lease {
 }
 
 impl Lease {
+    /// Only lease transitions use this path, never presence writes.
+    async fn commit_transition(
+        &self,
+        transaction: Transaction<'_, Postgres>,
+    ) -> Result<(), sqlx::Error> {
+        let _change = self.gate.changing();
+        transaction.commit().await
+    }
+
     #[cfg(test)]
     pub(crate) fn test_config(base_url: &str, password: PathBuf, systemctl: Option<&str>) -> Self {
         Self {
@@ -570,7 +581,7 @@ pub async fn start(pool: &PgPool, lease: &Lease, subject: &str) -> Result<OpenSe
         json!({"sessionId": id}),
     )
     .await?;
-    transaction.commit().await?;
+    lease.commit_transition(transaction).await?;
     lease.clear_touch();
     open(pool).await?.ok_or(LeaseError::NotFound)
 }
@@ -611,7 +622,7 @@ pub async fn return_to_setup(
         json!({"sessionId": id}),
     )
     .await?;
-    transaction.commit().await?;
+    lease.commit_transition(transaction).await?;
     open(pool).await?.ok_or(LeaseError::NotFound)
 }
 
@@ -649,7 +660,7 @@ pub async fn stop(
         )
         .await?;
     }
-    transaction.commit().await?;
+    lease.commit_transition(transaction).await?;
     // The reconciler alone drives Foundry for an ending lease (within one
     // poll), so no request can act on a lease that has since been replaced.
     open(pool).await?.ok_or(LeaseError::NotFound)
@@ -779,7 +790,7 @@ pub(crate) async fn force_stop_with_budget(
         }),
     )
     .await?;
-    transaction.commit().await?;
+    lease.commit_transition(transaction).await?;
     if restarted {
         match mark_restarted_on_commit {
             Some(id) => lease.mark_restarted(id),
@@ -951,6 +962,7 @@ async fn drive(pool: &PgPool, lease: &Lease, driver: &LiveFoundryDriver, config:
     if !session.adopted {
         driver.clear_session().await;
         if lease.adoption_due(session.id) {
+            let _change = lease.gate.changing();
             match adoption::adopt(pool, lease, config, driver, &session, world).await {
                 Ok(()) => lease.clear_adoption_attempt(),
                 Err(error) => tracing::debug!(?error, world, "world adoption is pending"),
@@ -994,7 +1006,7 @@ async fn apply(
                 )
                 .await?;
             }
-            transaction.commit().await?;
+            lease.commit_transition(transaction).await?;
         }
         Action::Setup => {
             let mut transaction = pool.begin().await?;
@@ -1016,7 +1028,7 @@ async fn apply(
                 )
                 .await?;
             }
-            transaction.commit().await?;
+            lease.commit_transition(transaction).await?;
         }
         Action::Shutdown => {
             let outcome = match lease.shutdown().await {
@@ -1072,7 +1084,7 @@ async fn apply(
                 )
                 .await?;
             }
-            transaction.commit().await?;
+            lease.commit_transition(transaction).await?;
             lease.clear_restarted();
             lease.forget_bootstrap(id);
             lease.clear_adoption_attempt();
@@ -1100,7 +1112,7 @@ async fn apply(
                 )
                 .await?;
             }
-            transaction.commit().await?;
+            lease.commit_transition(transaction).await?;
         }
         // Reported by the reconciler before it filters this action out.
         Action::Unmanaged => {}

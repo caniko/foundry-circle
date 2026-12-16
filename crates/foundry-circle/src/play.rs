@@ -7,11 +7,17 @@
 //! Cookies are host-only, so the play host runs its own OIDC login
 //! (`/_circle/login`) and its own session kind.
 
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex},
+};
+
 use axum::{
     extract::State,
     http::{HeaderMap, HeaderValue, StatusCode, header},
     response::{AppendHeaders, Html, IntoResponse, Redirect, Response},
 };
+use chrono::{DateTime, Utc};
 use oidc_app_auth::SessionToken;
 use serde_json::json;
 use sqlx::PgPool;
@@ -79,8 +85,7 @@ pub struct GateFacts<'a> {
     pub uri: &'a str,
 }
 
-/// The rule table, applied in order on every request. Method, path, role and
-/// phase are evaluated per request; only the identity is worth caching later.
+/// Apply the rule table to the original method and path on every request.
 pub fn decide(facts: &GateFacts<'_>) -> Decision {
     if !facts.signed_in {
         return Decision::Deny(Denial::SignedOut);
@@ -159,6 +164,68 @@ fn is_setup_path(path: &str) -> bool {
     path == "/setup" || path.starts_with("/setup/")
 }
 
+/// Only facts from a valid play session. Never retain a cookie, provider
+/// token, request path or an allow decision.
+#[derive(Clone)]
+struct Snapshot {
+    holder: Option<Arc<str>>,
+    admin: bool,
+    phase: Option<SessionPhase>,
+    adopted: bool,
+    until: DateTime<Utc>,
+}
+
+#[derive(Default)]
+pub(super) struct GateCache(Mutex<CacheState>);
+
+#[derive(Default)]
+struct CacheState {
+    generation: u64,
+    writers: usize,
+    entries: HashMap<String, Snapshot>,
+}
+
+pub(super) struct Change<'a>(&'a Mutex<CacheState>);
+
+impl Drop for Change<'_> {
+    fn drop(&mut self) {
+        let mut state = self.0.lock().expect("gate cache poisoned");
+        state.writers -= 1;
+        state.generation += 1;
+    }
+}
+
+impl GateCache {
+    /// Bypass the cache during writes. A read overlapping even a cancelled
+    /// transition cannot repopulate the next generation with pre-commit facts.
+    pub(super) fn changing(&self) -> Change<'_> {
+        let mut state = self.0.lock().expect("gate cache poisoned");
+        state.writers += 1;
+        state.entries.clear();
+        Change(&self.0)
+    }
+
+    fn lookup(&self, hash: &str, now: DateTime<Utc>) -> (u64, Option<Snapshot>) {
+        let state = self.0.lock().expect("gate cache poisoned");
+        let hit = state.entries.get(hash).filter(|s| now < s.until);
+        (state.generation, hit.cloned())
+    }
+
+    fn store(&self, generation: u64, hash: String, snapshot: Snapshot, now: DateTime<Utc>) {
+        const LIMIT: usize = 256;
+        let mut state = self.0.lock().expect("gate cache poisoned");
+        if state.writers != 0 || state.generation != generation || now >= snapshot.until {
+            return;
+        }
+        if state.entries.len() >= LIMIT {
+            state.entries.retain(|_, entry| now < entry.until);
+        }
+        if state.entries.len() < LIMIT {
+            state.entries.insert(hash, snapshot);
+        }
+    }
+}
+
 /// Caddy's forward-auth check: a 200 with an empty body admits the request, a
 /// redirect refuses it and sends the browser to the lobby.
 pub async fn gate(State(state): State<AppState>, headers: HeaderMap) -> Response {
@@ -186,42 +253,42 @@ pub async fn gate(State(state): State<AppState>, headers: HeaderMap) -> Response
         )
             .into_response();
     };
-    let row = match play_row(&pool, &headers).await {
-        Ok(row) => row,
+    let Some(token) = auth::cookie(&headers, PLAY_SESSION_COOKIE) else {
+        return play_login_redirect(uri);
+    };
+    let hash = SessionToken::hash_value(token);
+    let cache = &state.lease.gate;
+    let (generation, hit) = cache.lookup(&hash, Utc::now());
+    if let Some(snapshot) = hit {
+        return admit(&state.lease, &pool, &snapshot, platform, method, uri).await;
+    }
+    let row = match auth::session_row(&pool, &hash, LoginHost::Play.kind()).await {
+        Ok(Some(row)) => row,
+        Ok(None) => return play_login_redirect(uri),
         Err(error) => {
             tracing::warn!(%error, "failed to resolve a play-host session");
             return (StatusCode::INTERNAL_SERVER_ERROR, "session lookup error").into_response();
         }
     };
-    // D5: identity is revalidated inside the gate, and only identity is cached
-    // (5 s in the row's `validated_at`).
-    let principal = match row.as_ref() {
-        None => None,
-        Some(row) => match auth::revalidate(auth, &pool, row).await {
-            auth::Revalidated::Valid(principal) => Some(principal),
-            auth::Revalidated::Revoked => {
-                let cleanup = auth::revoke_subject(
-                    &state,
-                    &row.principal.subject,
-                    auth::RevokeReason::Revoked,
-                )
-                .await;
-                return revoked_play_response(platform, cleanup);
-            }
-            auth::Revalidated::Stale => {
-                auth::invalidate_session(&pool, &row.token_hash).await;
-                return lobby_redirect(platform, Denial::SignedOut);
-            }
-            auth::Revalidated::Unavailable => {
-                // D6: refuse new requests while Rauthy cannot answer. The
-                // stream_reauth probe lets an open socket be.
-                return (StatusCode::SERVICE_UNAVAILABLE, "Rauthy is unavailable").into_response();
-            }
-        },
+    let principal = match auth::revalidate(auth, &state.lease, &pool, &row).await {
+        auth::Revalidated::Valid(principal) => principal,
+        auth::Revalidated::Revoked => {
+            let cleanup =
+                auth::revoke_subject(&state, &row.principal.subject, auth::RevokeReason::Revoked)
+                    .await;
+            return revoked_play_response(platform, cleanup);
+        }
+        auth::Revalidated::Stale => {
+            auth::invalidate_session(&state.lease, &pool, &hash).await;
+            return lobby_redirect(platform, Denial::SignedOut);
+        }
+        auth::Revalidated::Unavailable => {
+            return (StatusCode::SERVICE_UNAVAILABLE, "Rauthy is unavailable").into_response();
+        }
     };
-    // ponytail: every gated request reads the lease from PostgreSQL; cache the
-    // open lease in memory and update it on each transition if the added
-    // latency on the Foundry hot path matters.
+    if !principal.groups.contains(&auth.access_group) {
+        return lobby_redirect(platform, Denial::NoAccess);
+    }
     let open = match session::open(&pool).await {
         Ok(open) => open,
         Err(error) => {
@@ -229,45 +296,55 @@ pub async fn gate(State(state): State<AppState>, headers: HeaderMap) -> Response
             return (StatusCode::INTERNAL_SERVER_ERROR, "session lookup error").into_response();
         }
     };
-    let facts = facts(&principal, open.as_ref(), auth, method, uri);
+    // Anchor at the *stored* validation start, not this request. A cold
+    // revalidation therefore warms the cache on the next fresh row read.
+    let now = Utc::now();
+    let snapshot = Snapshot {
+        holder: open
+            .as_ref()
+            .filter(|s| s.holder == principal.subject)
+            .map(|s| Arc::from(s.holder.as_str())),
+        admin: principal.is_admin(&auth.admin_group),
+        phase: open.as_ref().map(|s| s.phase),
+        adopted: open.is_some_and(|s| s.adopted),
+        until: row
+            .validated_at
+            .filter(|at| *at <= now)
+            .map_or(now, |at| at + auth::FRESHNESS)
+            .min(row.expires_at),
+    };
+    cache.store(generation, hash, snapshot.clone(), now);
+    admit(&state.lease, &pool, &snapshot, platform, method, uri).await
+}
+
+async fn admit(
+    lease: &session::Lease,
+    pool: &PgPool,
+    snapshot: &Snapshot,
+    platform: &str,
+    method: &str,
+    uri: &str,
+) -> Response {
+    let facts = GateFacts {
+        signed_in: true,
+        in_access_group: true,
+        is_admin: snapshot.admin,
+        is_holder: snapshot.holder.is_some(),
+        phase: snapshot.phase,
+        adopted: snapshot.adopted,
+        method,
+        uri,
+    };
     match decide(&facts) {
         Decision::Allow => {
             // Every admitted request from the holder counts as presence (D3).
-            if facts.is_holder
-                && let Some(principal) = principal.as_ref()
-            {
-                state.lease.touch(&pool, &principal.subject).await;
+            if let Some(subject) = &snapshot.holder {
+                lease.touch(pool, subject).await;
             }
             StatusCode::OK.into_response()
         }
         Decision::Deny(Denial::SignedOut) => play_login_redirect(uri),
         Decision::Deny(reason) => lobby_redirect(platform, reason),
-    }
-}
-
-fn facts<'a>(
-    principal: &Option<Principal>,
-    open: Option<&session::OpenSession>,
-    auth: &auth::AuthState,
-    method: &'a str,
-    uri: &'a str,
-) -> GateFacts<'a> {
-    GateFacts {
-        signed_in: principal.is_some(),
-        in_access_group: principal
-            .as_ref()
-            .is_some_and(|principal| principal.groups.contains(&auth.access_group)),
-        is_admin: principal
-            .as_ref()
-            .is_some_and(|principal| principal.is_admin(&auth.admin_group)),
-        is_holder: match (principal, open) {
-            (Some(principal), Some(open)) => open.holder == principal.subject,
-            _ => false,
-        },
-        phase: open.map(|open| open.phase),
-        adopted: open.is_some_and(|open| open.adopted),
-        method,
-        uri,
     }
 }
 
@@ -547,13 +624,13 @@ async fn play_principal(
     let Some(row) = row else {
         return Ok(None);
     };
-    let outcome = auth::revalidate(auth, pool, &row).await;
+    let outcome = auth::revalidate(auth, &state.lease, pool, &row).await;
     match play_session(outcome.outcome()) {
         PlaySession::Valid => Ok(outcome.principal()),
         PlaySession::Login => {
             // A row from before tokens were stored cannot be revalidated: sign
             // this browser out and let it log in again.
-            auth::invalidate_session(pool, &row.token_hash).await;
+            auth::invalidate_session(&state.lease, pool, &row.token_hash).await;
             Ok(None)
         }
         PlaySession::Revoke => {
@@ -628,6 +705,32 @@ mod tests {
         let location = response.headers()[header::LOCATION].to_str().unwrap();
         assert_eq!(location, "/_circle/login?return_to=/_circle/setup");
         assert_eq!(auth::play_return_to(Some(SETUP_ROUTE)), SETUP_ROUTE);
+    }
+
+    #[test]
+    fn a_transition_discards_hits_and_overlapping_reads() {
+        let cache = GateCache::default();
+        let now = Utc::now();
+        let snapshot = Snapshot {
+            holder: None,
+            admin: false,
+            phase: Some(SessionPhase::Running),
+            adopted: true,
+            until: now + auth::FRESHNESS,
+        };
+        let (before, _) = cache.lookup("player", now);
+        cache.store(before, "player".into(), snapshot.clone(), now);
+        assert!(cache.lookup("player", now).1.is_some());
+        assert!(cache.lookup("other", now).1.is_none());
+        assert!(cache.lookup("player", snapshot.until).1.is_none());
+        let change = cache.changing();
+        let (during, hit) = cache.lookup("player", now);
+        assert!(hit.is_none());
+        cache.store(before, "player".into(), snapshot.clone(), now);
+        assert!(cache.lookup("player", now).1.is_none());
+        drop(change);
+        cache.store(during, "player".into(), snapshot, now);
+        assert!(cache.lookup("player", now).1.is_none());
     }
 
     fn facts<'a>(

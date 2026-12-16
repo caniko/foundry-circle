@@ -293,6 +293,47 @@ async fn remove(pool: &PgPool, id: Uuid) {
 }
 
 #[tokio::test]
+async fn warm_gate_rechecks_paths_and_follows_stop_and_revocation() {
+    use axum::http::HeaderValue;
+
+    let Some((work, mut pg, state, _, _)) = fixture().await else {
+        return;
+    };
+    let pool = state.database.pool().await.unwrap();
+    let token = seed_session_cookie(&pool, "gm", Role::Gm, "play").await;
+    let id = seed(&pool, "gm", "running").await;
+    let gate = |method, path| {
+        let mut headers = HeaderMap::new();
+        let cookie = format!("{}={token}", auth::PLAY_SESSION_COOKIE);
+        headers.insert(header::COOKIE, cookie.parse().unwrap());
+        headers.insert("x-forwarded-method", HeaderValue::from_static(method));
+        headers.insert("x-forwarded-uri", HeaderValue::from_static(path));
+        play::gate(State(state.clone()), headers)
+    };
+    assert_eq!(gate("GET", "/game").await.status(), StatusCode::OK);
+    assert!(gate("POST", "/join").await.status().is_redirection());
+    let caller = session::Caller {
+        subject: "gm",
+        is_admin: false,
+    };
+    session::stop(&pool, &state.lease, id, caller, "stop")
+        .await
+        .unwrap();
+    assert!(gate("GET", "/game").await.status().is_redirection());
+    auth::invalidate_session(&state.lease, &pool, &SessionToken::hash_value(&token)).await;
+    let response = gate("GET", "/game").await;
+    assert!(
+        response.headers()[header::LOCATION]
+            .to_str()
+            .unwrap()
+            .starts_with("/_circle/login")
+    );
+    pool.close().await;
+    pg.kill().await.unwrap();
+    std::fs::remove_dir_all(work).unwrap();
+}
+
+#[tokio::test]
 async fn lease_api_role_matrix_and_force_stop_recovery() {
     let Some((work, mut pg, state, foundry, _restart_path)) = fixture().await else {
         return;

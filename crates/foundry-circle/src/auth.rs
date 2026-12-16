@@ -31,7 +31,7 @@ use crate::{
 };
 
 /// How long a successful revalidation answer is trusted (D5, G6).
-const FRESHNESS: Duration = Duration::from_secs(5);
+pub(super) const FRESHNESS: Duration = Duration::from_secs(5);
 
 /// Rauthy accepts a refresh token from `access_expires_at - 60 s` (its `nbf`
 /// is issuance + access-token lifetime − 60 s), so the refresh only runs inside
@@ -374,6 +374,7 @@ pub(crate) struct SessionRow {
     /// The SHA-256 of the opaque cookie, never the cookie itself: the row is
     /// updated by this key.
     pub token_hash: String,
+    pub expires_at: DateTime<Utc>,
     pub principal: Principal,
     pub access_token: Option<String>,
     pub refresh_token: Option<String>,
@@ -807,12 +808,15 @@ async fn complete_login(
             .unwrap_or_else(|| host.default_return_to().into()),
         LoginHost::Play => play_return_to(transaction.return_to.as_deref()),
     };
+    // Login can replace the principal's groups across both hosts.
+    let change = state.lease.gate.changing();
     if let Err(error) =
         save_principal_and_session(&pool, auth, &identity, &tokens, &token, host).await
     {
         tracing::error!(%error, "failed to create Foundry Circle session");
         return (StatusCode::INTERNAL_SERVER_ERROR, "session error").into_response();
     }
+    drop(change);
     if let Some(native) = native {
         // The browser keeps no session: the native client that started this
         // flow receives its own one-time code instead, and the binding cookie
@@ -1104,7 +1108,7 @@ pub async fn require_session(
             return (StatusCode::INTERNAL_SERVER_ERROR, "session lookup error").into_response();
         }
     };
-    let principal = match revalidate(auth, &pool, &row).await {
+    let principal = match revalidate(auth, &state.lease, &pool, &row).await {
         Revalidated::Valid(principal) => principal,
         Revalidated::Revoked => {
             if let Err(error) =
@@ -1117,7 +1121,7 @@ pub async fn require_session(
             return Redirect::to("/api/auth/login").into_response();
         }
         Revalidated::Stale => {
-            invalidate_session(&pool, &row.token_hash).await;
+            invalidate_session(&state.lease, &pool, &row.token_hash).await;
             return Redirect::to("/api/auth/login").into_response();
         }
         Revalidated::Unavailable => {
@@ -1148,7 +1152,7 @@ pub async fn optional_session(
         )
         .await
     {
-        match revalidate(auth, &pool, &row).await {
+        match revalidate(auth, &state.lease, &pool, &row).await {
             Revalidated::Valid(principal) => {
                 // Console use by the holder counts as presence too (D3).
                 state.lease.touch(&pool, &principal.subject).await;
@@ -1164,7 +1168,7 @@ pub async fn optional_session(
                     );
                 }
             }
-            Revalidated::Stale => invalidate_session(&pool, &row.token_hash).await,
+            Revalidated::Stale => invalidate_session(&state.lease, &pool, &row.token_hash).await,
             // Render signed out, but leave the session for the next check.
             Revalidated::Unavailable => {}
         }
@@ -1208,7 +1212,12 @@ fn token_basis(carried: Option<&TokenSet>, row: &SessionRow, original: &str) -> 
 /// Only the fresh answer runs unlocked. Everything after it is serialized per
 /// session, so parallel gate requests for one browser (asset loads) refresh at
 /// most once with a given refresh token.
-pub(crate) async fn revalidate(auth: &AuthState, pool: &PgPool, row: &SessionRow) -> Revalidated {
+pub(crate) async fn revalidate(
+    auth: &AuthState,
+    lease: &session::Lease,
+    pool: &PgPool,
+    row: &SessionRow,
+) -> Revalidated {
     let started = Utc::now();
     let age = cached_age(row.validated_at, started);
     if is_fresh(age) {
@@ -1223,7 +1232,7 @@ pub(crate) async fn revalidate(auth: &AuthState, pool: &PgPool, row: &SessionRow
         .run(
             &row.token_hash,
             deadline,
-            revalidate_serial(auth, pool, &row.token_hash, started, deadline),
+            revalidate_serial(auth, lease, pool, &row.token_hash, started, deadline),
         )
         .await
         .unwrap_or(Revalidated::Unavailable)
@@ -1234,6 +1243,7 @@ pub(crate) async fn revalidate(auth: &AuthState, pool: &PgPool, row: &SessionRow
 /// from its write when it recorded a freshness this request can trust.
 async fn revalidate_serial(
     auth: &AuthState,
+    lease: &session::Lease,
     pool: &PgPool,
     hash: &str,
     started: DateTime<Utc>,
@@ -1367,6 +1377,7 @@ async fn revalidate_serial(
                 return Revalidated::Valid(row.principal.clone());
             };
             let principal = principal_from(&row, &claims);
+            let _change = (row.principal.groups != principal.groups).then(|| lease.gate.changing());
             apply_claims(pool, hash, &principal, started).await;
             Revalidated::Valid(principal)
         }
@@ -1526,7 +1537,7 @@ async fn fetch_session_row(
 ) -> Result<Option<SessionRow>, sqlx::Error> {
     let row = sqlx::query(
         "SELECT p.subject, p.issuer, p.display_name, p.email, p.claims,
-                s.access_token, s.refresh_token, s.id_token, s.access_expires_at, s.validated_at
+                s.expires_at, s.access_token, s.refresh_token, s.id_token, s.access_expires_at, s.validated_at
            FROM sessions s JOIN principals p ON p.subject = s.subject
           WHERE s.token_hash = $1 AND ($2::text IS NULL OR s.kind = $2)
             AND s.revoked_at IS NULL AND s.expires_at > now()",
@@ -1549,6 +1560,7 @@ async fn fetch_session_row(
             .unwrap_or_default();
         Ok(SessionRow {
             token_hash: hash.to_owned(),
+            expires_at: row.try_get("expires_at")?,
             principal: Principal {
                 subject: row.try_get("subject")?,
                 issuer: row.try_get("issuer")?,
@@ -1650,7 +1662,8 @@ pub(crate) enum RevokeError {
 /// Revoke one session row. A row from before 0006 holds no tokens, so nothing
 /// can revalidate it; the request is signed out without touching the subject's
 /// newer sessions.
-pub(crate) async fn invalidate_session(pool: &PgPool, hash: &str) {
+pub(crate) async fn invalidate_session(lease: &session::Lease, pool: &PgPool, hash: &str) {
+    let _change = lease.gate.changing();
     if let Err(error) = sqlx::query(
         "UPDATE sessions SET revoked_at = now() WHERE token_hash = $1 AND revoked_at IS NULL",
     )
@@ -1725,7 +1738,10 @@ pub(crate) async fn revoke_subject(
     .fetch_optional(&mut *transaction)
     .await?
     .flatten();
-    transaction.commit().await?;
+    {
+        let _change = state.lease.gate.changing();
+        transaction.commit().await?;
+    }
     // Defense in depth only: the revoked play session already closes the gate
     // and `stream_reauth` drops open sockets. A cancelled gate request must not
     // lose it, so it stays detached.
@@ -2117,6 +2133,7 @@ mod tests {
     fn stored_row() -> SessionRow {
         SessionRow {
             token_hash: "hash".into(),
+            expires_at: DateTime::<Utc>::MAX_UTC,
             principal: Principal {
                 subject: "sub".into(),
                 issuer: "https://id.example/".into(),

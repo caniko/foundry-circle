@@ -2323,7 +2323,7 @@ dependencies = [
 
 [[package]]
 name = "foundry-circle"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -2357,7 +2357,7 @@ dependencies = [
 
 [[package]]
 name = "foundry-circle-desktop"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "dioxus",
  "foundry-circle-upload",
@@ -2369,7 +2369,7 @@ dependencies = [
 
 [[package]]
 name = "foundry-circle-upload"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -2386,7 +2386,7 @@ dependencies = [
 
 [[package]]
 name = "foundryvtt-fetch"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "axum",

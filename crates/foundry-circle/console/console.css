@@ -1,0 +1,310 @@
+body { margin: 0; }
+
+/* The pinned Tartan CSS predates the broker aliases. Keep the bridge local. */
+.lobby {
+  --tartan-paper: var(--tb-ui-background);
+  --tartan-ink: var(--tb-ui-foreground);
+  --tartan-muted: var(--tb-ui-foreground-muted);
+  --tartan-line: var(--tb-ui-border);
+  --tartan-accent: var(--lobby-orange);
+  --tartan-accent-soft: var(--tb-ui-selection-background);
+  --tartan-surface: var(--tb-ui-background-alt);
+  --tartan-danger: var(--tb-status-error);
+  --control-line: color-mix(in srgb, var(--tartan-muted) 65%, var(--tartan-line));
+  --display: Georgia, "Noto Serif", serif;
+  --inset: clamp(1rem, 3vw, 1.75rem);
+  color-scheme: dark;
+  accent-color: var(--lobby-orange);
+  background: var(--tartan-paper);
+  color: var(--tartan-ink);
+  min-height: 100vh;
+  font: 1rem/1.55 ui-sans-serif, system-ui, sans-serif;
+  overflow-wrap: anywhere;
+}
+
+.lobby *, .lobby *::before, .lobby *::after { box-sizing: border-box; }
+.lobby :where(h1, h2, h3, p, ul, dl, dd) { margin: 0; }
+.lobby :is(h1, h2) { font-family: var(--display); line-height: 1.18; letter-spacing: -.025em; }
+.lobby :is(h1, .tartan-dashboard-header h1) { font-size: clamp(2rem, 4vw, 3rem); }
+.lobby h2 { font-size: 1.5rem; }
+.lobby h3 { font-size: 1.1rem; }
+.lobby :where(a) { color: var(--lobby-orange); text-underline-offset: .22em; }
+.lobby a:hover { text-decoration-thickness: 2px; }
+.lobby :focus-visible { outline: 2px solid var(--lobby-orange); outline-offset: 3px; }
+.lobby :where(a, button, input, select, textarea, summary, section) { scroll-margin-block: 1rem; }
+.lobby-skip:not(:focus) { position: absolute; transform: translateY(-150%); }
+.lobby-skip:focus { display: inline-block; margin: .75rem; }
+
+.lobby-header { border-bottom: 1px solid var(--tartan-line); }
+.lobby-header__inner, .lobby-main {
+  width: min(100% - 2 * var(--inset), 72rem);
+  margin-inline: auto;
+}
+.lobby-header__inner, .lobby-account, .lobby-header nav, .lobby-brand {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .5rem 1rem;
+}
+.lobby-header__inner { min-height: 5rem; column-gap: 2rem; padding-block: .75rem; }
+.lobby-header a { text-decoration: none; }
+.lobby-brand { gap: .6rem; margin-right: auto; font: bold 1.35rem var(--display); color: var(--tartan-ink); }
+.lobby-brand svg, .citadel { color: var(--lobby-orange); }
+.lobby-header nav { gap: 1.5rem; }
+.lobby-header nav a {
+  padding: .6rem 0;
+  font-weight: 600;
+  color: var(--tartan-muted);
+  border-bottom: 2px solid transparent;
+}
+.lobby-header nav a:hover, .lobby-header a[aria-current] { color: var(--tartan-ink); }
+.lobby-header a[aria-current] { border-color: var(--lobby-orange); }
+.lobby-account__name { color: var(--tartan-muted); }
+.lobby-main { padding: clamp(1.5rem, 4vw, 3rem) 0 4rem; }
+.lobby-main > * + * { margin-top: 1.5rem; }
+
+/* Sign-in is a destination, not a second action in the account menu. */
+.welcome {
+  display: grid;
+  grid-template-columns: 45% 55%;
+  align-items: center;
+  min-height: min(46rem, 100svh - 13rem);
+}
+.welcome .tartan-dashboard-header h1 {
+  font-size: clamp(2.5rem, 5vw, 4.25rem);
+  line-height: 1.1;
+  text-wrap: balance;
+  margin: 1rem 0 1.25rem;
+}
+.welcome .tartan-muted { max-width: 39ch; font-size: clamp(1rem, 1.6vw, 1.2rem); }
+.welcome .tartan-eyebrow { display: flex; align-items: center; gap: .8rem; }
+.welcome .tartan-eyebrow::before { content: ""; width: 2rem; height: 1px; background: currentColor; }
+.citadel svg { width: 100%; display: block; }
+
+/* Primary, utility and destructive controls share geometry, not emphasis. */
+.lobby :where(button, input, select, textarea) { font: inherit; max-width: 100%; }
+.lobby .tartan-button {
+  border: 1px solid transparent;
+  min-height: 2.75rem;
+  align-items: center;
+  justify-content: center;
+  gap: 1rem;
+  padding: .5rem 1rem;
+  color: var(--tartan-paper);
+  cursor: pointer;
+  font-weight: 650;
+  line-height: 1.35;
+}
+.welcome .tartan-button { min-height: 3.25rem; padding-inline: 1.375rem; }
+.lobby .secondary, .lobby .danger {
+  color: var(--tartan-ink);
+  border-color: var(--control-line);
+  background: transparent;
+}
+.lobby .danger { color: color-mix(in srgb, var(--tartan-danger) 65%, var(--tartan-ink)); border-color: currentColor; }
+.lobby :is(.secondary, .danger):hover { background: var(--tb-ui-surface); }
+.lobby .tartan-button:disabled { filter: none; cursor: not-allowed; opacity: .6; }
+.lobby :is(.tartan-card, .tartan-panel, .builder-step-body) {
+  background: var(--tartan-surface);
+  box-shadow: none;
+  border: 1px solid var(--tartan-line);
+  border-radius: .75rem;
+}
+.lobby :is(.tartan-card, .tartan-panel__body, .builder-step-body) { padding: var(--inset); }
+.lobby .tartan-panel { overflow: visible; }
+.lobby .tartan-panel__description { margin-top: .5rem; }
+.lobby .tartan-feedback { background: var(--tb-ui-surface); margin-bottom: 0; }
+.lobby .tartan-feedback--error { border-color: var(--tartan-danger); }
+.lobby .tartan-tag { display: inline-block; width: fit-content; font-size: .875rem; }
+.lobby .tartan-card-grid, .lobby-table {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 20rem), 1fr));
+  gap: 1rem;
+  margin-top: 1rem;
+}
+.lobby :is(.tartan-card, .tartan-resource-card__body, .builder-step-body, .builder-form, .builder-note) {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: .875rem;
+}
+.lobby .tartan-card > .tartan-button { margin-top: auto; }
+.lobby .tartan-resource-card__body { width: 100%; }
+.lobby .tartan-resource-card h2 { font-size: 1.375rem; }
+.lobby-heading, .actions, .lobby-session, .game-counts, .builder-sync {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: .75rem;
+}
+.lobby-heading { justify-content: space-between; }
+.lobby .tartan-metrics { padding: .75rem 0; }
+.lobby .tartan-metric { gap: 0; }
+.lobby .tartan-metric strong { font-size: 1.125rem; }
+.lobby .tartan-metric span { color: var(--tartan-muted); }
+.lobby .game { border-top-color: var(--lobby-orange); }
+.game-status, .game-counts strong { color: var(--tb-status-success); font-weight: 700; }
+.game-counts { gap: 1.5rem; }
+.game-counts:empty { display: none; }
+.lobby-sessions { list-style: none; padding: 0; width: 100%; }
+.lobby-session { border-top: 1px solid var(--tartan-line); padding-top: 1rem; }
+.lobby-session + .lobby-session { margin-top: 1rem; }
+.lobby-session button { margin-left: auto; }
+.invite-link { user-select: all; padding: .75rem 1rem; background: var(--tartan-paper); border-radius: .4rem; }
+
+/* Campaign rules and party review */
+.lobby fieldset {
+  min-inline-size: 0;
+  width: 100%;
+  margin: 0;
+  border: 1px solid var(--tartan-line);
+  border-radius: .5rem;
+  padding: .75rem;
+}
+.lobby legend { font-weight: 650; max-width: 100%; padding-inline: .4rem; }
+.lobby .builder-form, .party-roster { margin-block: 1.5rem; }
+.lobby .builder-form:last-child { margin-bottom: 0; }
+.builder-form fieldset, .builder-classes, .builder-asi {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 11rem), 1fr));
+  gap: .25rem .75rem;
+}
+.lobby fieldset label:has(input) {
+  display: flex;
+  align-items: center;
+  gap: .625rem;
+  min-height: 2.75rem;
+  padding: .375rem;
+  border-radius: .375rem;
+  cursor: pointer;
+}
+.lobby fieldset label:has(input:checked) { background: var(--tb-ui-surface); }
+.lobby fieldset label:has(input:enabled):hover { background: var(--tb-ui-surface-alt); }
+.lobby input:is([type="radio"], [type="checkbox"]) { flex: none; margin: 0; width: 1.125rem; height: 1.125rem; }
+.party-member {
+  display: grid;
+  grid-template-columns: 1fr 1.5fr 1.25fr;
+  gap: 1.25rem;
+  padding-block: 1.5rem;
+  border-block-start: 1px solid var(--tartan-line);
+}
+.party-member .actions { align-content: start; }
+.party-member p { margin-block: .375rem; }
+.party-member dl { display: grid; grid-template-columns: auto 1fr; gap: .3rem 1rem; }
+.party-member dt, .builder-ability__math, .builder-attribution { color: var(--tartan-muted); }
+.builder-party { border-collapse: collapse; width: 100%; }
+.builder-party :is(th, td) { padding: .5rem; text-align: left; border-bottom: 1px solid var(--tartan-line); }
+.builder-dice { display: inline-block; margin-right: 1rem; font-variant-numeric: tabular-nums; }
+
+/* Keep long sheets navigable without laying a toolbar over any fields. */
+.builder-sheet {
+  display: grid;
+  grid-template-columns: 14rem minmax(0, 1fr);
+  gap: 1.25rem 2rem;
+}
+.builder-steps {
+  align-self: start;
+  position: sticky;
+  top: 1rem;
+  display: grid;
+  gap: .375rem;
+  grid-row: 1 / span 6;
+}
+.builder-steps > * { padding: .625rem .75rem; }
+.builder-step {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: .375rem;
+  border-radius: .375rem;
+  color: var(--tartan-ink);
+  text-decoration: none;
+}
+.builder-step:hover, .builder-step:focus-visible { background: var(--tb-ui-surface); }
+.builder-step__count {
+  background: var(--tartan-surface);
+  color: var(--lobby-orange);
+  border: 1px solid var(--tartan-line);
+  border-radius: 2rem;
+  padding-inline: .5rem;
+  font-variant-numeric: tabular-nums;
+}
+.builder-step-body:target { border-color: var(--lobby-orange); }
+.builder-attribution { grid-column: -2; font-size: .875rem; }
+.builder-step-body h3 { margin-top: .625rem; }
+.lobby .method { border: 0; padding: 0; max-width: 24rem; }
+.lobby :is(.tartan-field, .builder-asi, .builder-note, details) { width: 100%; }
+.lobby :is(input:not([type="radio"], [type="checkbox"]), select, textarea) {
+  width: 100%;
+  min-width: 0;
+  min-height: 2.75rem;
+  padding: .5rem .75rem;
+  background: var(--tartan-paper);
+  color: var(--tartan-ink);
+  border: 1px solid var(--control-line);
+  border-radius: .375rem;
+}
+.lobby textarea { resize: vertical; min-height: 5rem; }
+.lobby :is(input, select, textarea):disabled { cursor: not-allowed; color: var(--tartan-muted); }
+.lobby summary { cursor: pointer; font-weight: 600; padding-block: .625rem; }
+.lobby summary::marker { color: var(--lobby-orange); }
+.lobby .tartan-disclosure pre { font: inherit; margin: .5rem 0; }
+.builder-details { padding-inline: .75rem; background: var(--tb-ui-surface); border-radius: .375rem; }
+.builder-details .tartan-field { margin: .5rem 0 1rem; }
+.builder-pending { padding-inline-start: 1.25rem; }
+.builder-pending li { padding-block: .3rem; }
+.builder-abilities { width: min(100%, 34rem); font-variant-numeric: tabular-nums; }
+.builder-ability {
+  display: grid;
+  grid-template-columns: 1fr 5rem 1fr 3rem;
+  align-items: center;
+  gap: .5rem 1rem;
+  padding-block: .5rem;
+  border-bottom: 1px solid var(--tartan-line);
+}
+#review .builder-ability { grid-template-columns: 1fr 3rem 3rem; }
+.builder-ability__modifier { text-align: right; }
+.sheet-notices:empty { display: none; }
+.sheet-notices:has([role]), .lobby-main > .tartan-feedback--error {
+  position: sticky;
+  z-index: 1;
+  top: .5rem;
+  background: var(--tartan-surface);
+  border-radius: .5rem;
+}
+.sheet-notices p[role] { padding: .5rem 1rem; }
+
+@media (max-width: 56rem) {
+  .builder-sheet, .party-member { grid-template-columns: minmax(0, 1fr); }
+  .builder-steps { grid-row: auto; display: flex; flex-wrap: wrap; position: static; }
+  .builder-steps strong { width: 100%; }
+  .builder-step { background: var(--tartan-surface); }
+  .lobby-session button { margin-left: 0; }
+}
+@media (max-height: 32rem) {
+  .builder-steps { position: static; }
+}
+@media (max-width: 44rem) {
+  .lobby-header__inner { column-gap: 1rem; min-height: 4.25rem; }
+  .lobby-brand { font-size: 1.0625rem; gap: .375rem; }
+  .lobby-brand svg { width: 1.75rem; }
+  .lobby-header nav { font-size: .875rem; gap: 1rem; }
+  .lobby-brand:has(~ .lobby-account form:only-child) { flex-basis: 100%; }
+  .lobby-account { margin-left: auto; }
+  .lobby-account:has(.lobby-account__name) { width: 100%; justify-content: space-between; }
+  .welcome { display: flex; flex-direction: column-reverse; gap: 1.5rem; min-height: 0; }
+  .welcome-copy { width: 100%; max-width: 26rem; }
+  .citadel { width: min(100%, 42svh, 24rem); }
+  .welcome .tartan-button { width: 100%; }
+  .lobby .tartan-panel__body { padding: 1rem; }
+  .lobby .builder-form { padding-inline: .625rem; }
+}
+@media (max-width: 32rem) {
+  .builder-ability { grid-template-columns: 1fr 5rem; }
+  .builder-ability__math, .builder-ability__modifier { font-size: .875rem; }
+  .party-member dl { column-gap: .625rem; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .welcome .tartan-button svg { transition: transform 150ms ease-out; }
+  .welcome .tartan-button:hover svg { transform: translateX(.2rem); }
+}

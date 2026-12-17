@@ -17,9 +17,9 @@ use axum::{
     http::{HeaderMap, HeaderValue, StatusCode, header},
     response::{AppendHeaders, Html, IntoResponse, Redirect, Response},
 };
-use serde::Deserialize;
 use chrono::{DateTime, Utc};
 use oidc_app_auth::SessionToken;
+use serde::Deserialize;
 use serde_json::json;
 use sqlx::PgPool;
 
@@ -733,11 +733,11 @@ mod tests {
     fn signed_out_admin_gm_enter_visit_preserves_query_across_login() {
         let response = play_login_redirect(ENTER_GM_ROUTE);
         let location = response.headers()[header::LOCATION].to_str().unwrap();
-        assert_eq!(location, "/_circle/login?return_to=/_circle/enter%3Fas%3Dgm");
         assert_eq!(
-            auth::play_return_to(Some(ENTER_GM_ROUTE)),
-            ENTER_GM_ROUTE
+            location,
+            "/_circle/login?return_to=/_circle/enter%3Fas%3Dgm"
         );
+        assert_eq!(auth::play_return_to(Some(ENTER_GM_ROUTE)), ENTER_GM_ROUTE);
     }
 
     #[test]

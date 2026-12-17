@@ -141,24 +141,26 @@ async fn fixture() -> Option<(
         )
         .route(
             "/join",
-            post(|State(foundry): State<Arc<Foundry>>, Json(body): Json<Value>| async move {
-                if body.get("action").and_then(Value::as_str) == Some("join") {
-                    return (
-                        StatusCode::OK,
-                        [(
-                            header::SET_COOKIE,
-                            "session=fixture-enter; Path=/; HttpOnly",
-                        )],
-                        Json(json!({"status": "success"})),
-                    )
-                        .into_response();
-                }
-                if foundry.refuse_shutdown.load(Ordering::SeqCst) {
-                    return (StatusCode::BAD_GATEWAY, Json(json!({}))).into_response();
-                }
-                foundry.set_active(false);
-                (StatusCode::OK, Json(json!({"status": "success"}))).into_response()
-            }),
+            post(
+                |State(foundry): State<Arc<Foundry>>, Json(body): Json<Value>| async move {
+                    if body.get("action").and_then(Value::as_str) == Some("join") {
+                        return (
+                            StatusCode::OK,
+                            [(
+                                header::SET_COOKIE,
+                                "session=fixture-enter; Path=/; HttpOnly",
+                            )],
+                            Json(json!({"status": "success"})),
+                        )
+                            .into_response();
+                    }
+                    if foundry.refuse_shutdown.load(Ordering::SeqCst) {
+                        return (StatusCode::BAD_GATEWAY, Json(json!({}))).into_response();
+                    }
+                    foundry.set_active(false);
+                    (StatusCode::OK, Json(json!({"status": "success"}))).into_response()
+                },
+            ),
         )
         .with_state(foundry.clone());
     tokio::spawn(async move { axum::serve(listener, fixture).await.unwrap() });
@@ -828,16 +830,18 @@ async fn admin_can_join_ongoing_session_as_player_or_gm() {
         fn call(
             &self,
             op: WorldOp,
-        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Value, WorldError>> + Send + '_>>
-        {
+        ) -> std::pin::Pin<
+            Box<dyn std::future::Future<Output = Result<Value, WorldError>> + Send + '_>,
+        > {
             self.0.call(op)
         }
 
         fn account(
             &self,
             op: AccountOp,
-        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Value, WorldError>> + Send + '_>>
-        {
+        ) -> std::pin::Pin<
+            Box<dyn std::future::Future<Output = Result<Value, WorldError>> + Send + '_>,
+        > {
             self.0.account(op)
         }
     }

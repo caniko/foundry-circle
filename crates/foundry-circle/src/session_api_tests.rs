@@ -141,13 +141,26 @@ async fn fixture() -> Option<(
         )
         .route(
             "/join",
-            post(|State(foundry): State<Arc<Foundry>>| async move {
-                if foundry.refuse_shutdown.load(Ordering::SeqCst) {
-                    return (StatusCode::BAD_GATEWAY, Json(json!({})));
-                }
-                foundry.set_active(false);
-                (StatusCode::OK, Json(json!({"status": "success"})))
-            }),
+            post(
+                |State(foundry): State<Arc<Foundry>>, Json(body): Json<Value>| async move {
+                    if body.get("action").and_then(Value::as_str) == Some("join") {
+                        return (
+                            StatusCode::OK,
+                            [(
+                                header::SET_COOKIE,
+                                "session=fixture-enter; Path=/; HttpOnly",
+                            )],
+                            Json(json!({"status": "success"})),
+                        )
+                            .into_response();
+                    }
+                    if foundry.refuse_shutdown.load(Ordering::SeqCst) {
+                        return (StatusCode::BAD_GATEWAY, Json(json!({}))).into_response();
+                    }
+                    foundry.set_active(false);
+                    (StatusCode::OK, Json(json!({"status": "success"}))).into_response()
+                },
+            ),
         )
         .with_state(foundry.clone());
     tokio::spawn(async move { axum::serve(listener, fixture).await.unwrap() });
@@ -794,6 +807,138 @@ async fn lease_api_role_matrix_and_force_stop_recovery() {
     assert_eq!(foundry.restart_count(), restarts_before + 3);
     remove(&pool, audit_fail_id).await;
 
+    pool.close().await;
+    pg.kill().await.unwrap();
+    std::fs::remove_dir_all(work).unwrap();
+}
+
+#[tokio::test]
+async fn admin_can_join_ongoing_session_as_player_or_gm() {
+    use crate::adoption::{GM_ROLE, PLAYER_ROLE};
+    use crate::driver::{AccountOp, WorldSnapshot};
+
+    struct NamedWorldDriver(Arc<FakeDriver>);
+
+    impl FoundryDriver for NamedWorldDriver {
+        fn snapshot(&self) -> WorldSnapshot {
+            WorldSnapshot {
+                id: Some("fixture".into()),
+                ..self.0.snapshot()
+            }
+        }
+
+        fn call(
+            &self,
+            op: WorldOp,
+        ) -> std::pin::Pin<
+            Box<dyn std::future::Future<Output = Result<Value, WorldError>> + Send + '_>,
+        > {
+            self.0.call(op)
+        }
+
+        fn account(
+            &self,
+            op: AccountOp,
+        ) -> std::pin::Pin<
+            Box<dyn std::future::Future<Output = Result<Value, WorldError>> + Send + '_>,
+        > {
+            self.0.account(op)
+        }
+    }
+
+    let Some((work, mut pg, mut state, _, _)) = fixture().await else {
+        return;
+    };
+    let fake = Arc::new(FakeDriver::new(WorldState::Ready));
+    state.driver = Arc::new(NamedWorldDriver(fake.clone()));
+    let secret = work.join("password-secret");
+    std::fs::write(&secret, "fixture-hmac-secret").unwrap();
+    // SAFETY: only this test and the ignored live acceptance test read this var.
+    unsafe { std::env::set_var("FOUNDRY_CIRCLE_PASSWORD_SECRET_FILE", &secret) };
+
+    let pool = state.database.pool().await.unwrap();
+    let gm_cookie = seed_session_cookie(&pool, "holder-gm", Role::Gm, "play").await;
+    let admin_cookie = seed_session_cookie(&pool, "admin-user", Role::Admin, "play").await;
+    let other_gm_cookie = seed_session_cookie(&pool, "other-gm", Role::Gm, "play").await;
+    let player_cookie = seed_session_cookie(&pool, "player-user", Role::Player, "play").await;
+    let id = seed(&pool, "holder-gm", "running").await;
+    sqlx::query("INSERT INTO adopted_worlds (world_id, api_user_id) VALUES ('fixture', 'api01')")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let router = app(state.clone(), Router::new());
+
+    let get_enter = |path: &str, cookie: &str| {
+        let request = Request::get(path)
+            .header(
+                header::COOKIE,
+                format!("{}={cookie}", auth::PLAY_SESSION_COOKIE),
+            )
+            .body(Body::empty())
+            .unwrap();
+        router.clone().oneshot(request)
+    };
+
+    let last_ensure_role = |fake: &FakeDriver| {
+        fake.accounts()
+            .into_iter()
+            .rev()
+            .find_map(|op| match op {
+                AccountOp::EnsureUser { role, .. } => Some(role),
+                _ => None,
+            })
+            .expect("EnsureUser recorded")
+    };
+
+    // Holder enters as GM.
+    let holder_res = get_enter("/_circle/enter", &gm_cookie).await.unwrap();
+    assert_eq!(holder_res.status(), StatusCode::OK);
+    assert_eq!(last_ensure_role(&fake), GM_ROLE);
+
+    // Admin joining the standard link enters as a player (no spoilers by default).
+    let admin_player = get_enter("/_circle/enter", &admin_cookie).await.unwrap();
+    assert_eq!(admin_player.status(), StatusCode::OK);
+    assert_eq!(last_ensure_role(&fake), PLAYER_ROLE);
+
+    // Admin joining with ?as=gm enters as GM without transferring lease ownership.
+    let admin_gm = get_enter("/_circle/enter?as=gm", &admin_cookie)
+        .await
+        .unwrap();
+    assert_eq!(admin_gm.status(), StatusCode::OK);
+    assert_eq!(last_ensure_role(&fake), GM_ROLE);
+    let open = session::open(&pool).await.unwrap().unwrap();
+    assert_eq!(open.id, id);
+    assert_eq!(open.holder, "holder-gm");
+    let audit: Value = sqlx::query_scalar(
+        "SELECT details FROM audit_log
+          WHERE subject = 'admin-user' AND action = 'session.enter'
+          ORDER BY id DESC LIMIT 1",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(audit["role"], GM_ROLE);
+    assert_eq!(audit["asAdmin"], true);
+
+    // Non-admins requesting ?as=gm and any unknown ?as value fail closed.
+    for (path, cookie) in [
+        ("/_circle/enter?as=gm", other_gm_cookie.as_str()),
+        ("/_circle/enter?as=gm", player_cookie.as_str()),
+        ("/_circle/enter?as=bogus", admin_cookie.as_str()),
+    ] {
+        let before = fake.accounts().len();
+        let denied = get_enter(path, cookie).await.unwrap();
+        assert_eq!(denied.status(), StatusCode::SEE_OTHER, "{path}");
+        assert!(
+            denied.headers()[header::LOCATION]
+                .to_str()
+                .unwrap()
+                .contains("reason=setup_only")
+        );
+        assert_eq!(fake.accounts().len(), before);
+    }
+
+    unsafe { std::env::remove_var("FOUNDRY_CIRCLE_PASSWORD_SECRET_FILE") };
     pool.close().await;
     pg.kill().await.unwrap();
     std::fs::remove_dir_all(work).unwrap();

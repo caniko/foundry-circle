@@ -57,16 +57,21 @@ pub(crate) fn random_password() -> String {
     format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple())
 }
 
-/// The lease holder is the only GM this session; everyone else enters as a
-/// player.
-pub(crate) const fn member_role(is_holder: bool) -> u8 {
-    if is_holder { GM_ROLE } else { PLAYER_ROLE }
+/// The lease holder is the session's GM; an admin may also join as GM
+/// explicitly, while everyone else enters as a player.
+pub(crate) const fn member_role(is_holder: bool, as_gm: bool) -> u8 {
+    if is_holder || as_gm {
+        GM_ROLE
+    } else {
+        PLAYER_ROLE
+    }
 }
 
-/// The role for one entry, decided from the locked lease row's holder. It is
-/// never carried over from a read made before the browser work.
-pub(crate) fn holder_role(holder: &str, subject: &str) -> u8 {
-    member_role(holder == subject)
+/// The role for one entry, decided from the locked lease row's holder and any
+/// verified admin override. It is never carried over from a read made before
+/// the browser work.
+pub(crate) fn holder_role(holder: &str, subject: &str, as_gm: bool) -> u8 {
+    member_role(holder == subject, as_gm)
 }
 
 /// Prefer the world's `Gamemaster`, then any other GM-role user.
@@ -608,6 +613,7 @@ pub(crate) async fn enter(
     subject: &str,
     display_name: &str,
     world: &str,
+    as_gm: bool,
 ) -> Result<(String, bool), EnterError> {
     let Some(secret) = password_secret() else {
         return Err(EnterError::MissingSecret);
@@ -635,10 +641,11 @@ pub(crate) async fn enter(
     let Some(holder) = holder else {
         return Err(EnterError::NotReady);
     };
-    let role = holder_role(&holder, subject);
-    // Same truth as the role, taken from the one locked row: the caller only
-    // uses it to record presence.
-    let is_holder = role == GM_ROLE;
+    // Taken from the one locked row: the caller only uses `is_holder` to
+    // record lease-holder presence, so an admin joining as GM never steals
+    // presence or lease ownership.
+    let is_holder = holder == subject;
+    let role = holder_role(&holder, subject, as_gm);
     let mapped = mapped_user(&mut *transaction, subject, world)
         .await
         .map_err(|_| EnterError::Database)?;
@@ -680,6 +687,7 @@ pub(crate) async fn enter(
             "worldId": world,
             "foundryUserId": user_id,
             "role": role,
+            "asAdmin": as_gm && !is_holder,
         }),
     )
     .await;
@@ -763,9 +771,11 @@ mod tests {
     }
 
     #[test]
-    fn only_the_holder_enters_as_a_gm() {
-        assert_eq!(member_role(true), GM_ROLE);
-        assert_eq!(member_role(false), PLAYER_ROLE);
+    fn holder_and_explicit_admin_gm_enter_as_gm() {
+        assert_eq!(member_role(true, false), GM_ROLE);
+        assert_eq!(member_role(true, true), GM_ROLE);
+        assert_eq!(member_role(false, true), GM_ROLE);
+        assert_eq!(member_role(false, false), PLAYER_ROLE);
     }
 
     #[tokio::test]
@@ -826,8 +836,9 @@ mod tests {
     fn entry_role_follows_the_lease_row_it_locked() {
         // S1: the role is derived from the holder of the row locked for this
         // entry, never from a read made before the browser work.
-        assert_eq!(holder_role("roy", "roy"), GM_ROLE);
-        assert_eq!(holder_role("alice", "roy"), PLAYER_ROLE);
+        assert_eq!(holder_role("roy", "roy", false), GM_ROLE);
+        assert_eq!(holder_role("alice", "roy", false), PLAYER_ROLE);
+        assert_eq!(holder_role("alice", "roy", true), GM_ROLE);
     }
 
     #[test]

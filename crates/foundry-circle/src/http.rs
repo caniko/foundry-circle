@@ -540,6 +540,8 @@ pub async fn console_view() -> ConsoleView {
         .as_ref()
         .map(|open| session::view(open, &principal.subject));
     let play_setup_url = setup_link(session.as_ref(), role, links);
+    let adopted = open.as_ref().is_some_and(|open| open.adopted);
+    let gm_join_url = gm_join_link(session.as_ref(), adopted, role, links);
     let adoption_pending = open
         .as_ref()
         .is_some_and(|open| open.phase == SessionPhase::Running && !open.adopted);
@@ -557,6 +559,7 @@ pub async fn console_view() -> ConsoleView {
         role,
         game,
         join_url: join(&links.play_url, "/_circle/enter"),
+        gm_join_url,
         play_setup_url,
         world_state: state.driver.world_state(),
         database: state.database.is_ready().await,
@@ -578,6 +581,20 @@ pub(crate) fn setup_link(
         && session::may_operate(open.is_holder, role == Role::Admin)
     {
         join(&links.play_url, "/_circle/setup")
+    } else {
+        None
+    }
+}
+
+pub(crate) fn gm_join_link(
+    session: Option<&crate::SessionView>,
+    adopted: bool,
+    role: Role,
+    links: &ConsoleLinks,
+) -> Option<String> {
+    let open = session?;
+    if role == Role::Admin && adopted && open.phase == SessionPhase::Running && !open.is_holder {
+        join(&links.play_url, "/_circle/enter?as=gm")
     } else {
         None
     }

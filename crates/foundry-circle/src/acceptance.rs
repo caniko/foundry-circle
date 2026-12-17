@@ -578,6 +578,7 @@ mod live {
             subject,
             subject,
             world,
+            false,
         )
         .await
         .unwrap_or_else(|error| panic!("{subject} could not enter: {error:?}"));

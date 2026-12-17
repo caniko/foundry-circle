@@ -132,6 +132,10 @@ pub struct ConsoleData {
     pub game: LiveGame,
     /// `<playBaseUrl>/_circle/enter`, when configured.
     pub join_url: Option<String>,
+    /// `<playBaseUrl>/_circle/enter?as=gm` for an admin joining another GM's
+    /// adopted running session with GM privileges.
+    #[serde(default)]
+    pub gm_join_url: Option<String>,
     /// `<playBaseUrl>/_circle/setup` for operators of a lease in `setup`.
     pub play_setup_url: Option<String>,
     pub world_state: driver::WorldState,
@@ -199,10 +203,21 @@ async fn revoke_sessions(subject: String) -> Result<Option<String>, ServerFnErro
     Ok(http::console_revoke(&subject).await)
 }
 
+#[cfg(any(all(feature = "web", target_arch = "wasm32"), test))]
+fn clear_web_base_path_server_url() {
+    // Dioxus 0.8's `launch()` sets the fullstack server URL to `"/<base_path>"`
+    // (`"/api"`), which makes `ClientRequest::fetch_inner` panic on
+    // `Url::parse("/api/api/...")` and would double-prefix routes the server
+    // registers at `/api/*`. Clear it once before any server function runs.
+    dioxus::fullstack::set_server_url("");
+}
+
 /// Dioxus console root.  The server resolves the caller's role and the live
 /// game; this only renders what it was told, so nothing here is authorization.
 #[component]
 pub fn App() -> Element {
+    #[cfg(all(feature = "web", target_arch = "wasm32"))]
+    use_hook(clear_web_base_path_server_url);
     rsx! {
         Router::<Route> {}
     }
@@ -892,7 +907,7 @@ fn SessionCard(data: ConsoleData, refresh: EventHandler<()>) -> Element {
         },
         (None, _) => rsx! {
             p { class: "tartan-muted",
-                "A session reserves the one GM slot and opens Foundry Setup for the holder."
+                "A session reserves the table and opens Foundry Setup for the holder and admins."
             }
             button {
                 class: "tartan-button",
@@ -911,7 +926,7 @@ fn SessionCard(data: ConsoleData, refresh: EventHandler<()>) -> Element {
             let force_id = session.id.clone();
             let play_setup = data.play_setup_url.clone();
             let join_url = data.join_url.clone();
-            // The live-game card already links to the join URL when Foundry
+            let gm_join_url = data.gm_join_url.clone();
             // reports a running world; this is the lease-driven fallback.
             let session_join =
                 phase == SessionPhase::Running && !matches!(&data.game, LiveGame::Live(_));
@@ -932,6 +947,9 @@ fn SessionCard(data: ConsoleData, refresh: EventHandler<()>) -> Element {
                         if let Some(join) = join_url {
                             a { class: "tartan-button", href: join, "Join game" }
                         }
+                    }
+                    if let Some(gm_join) = gm_join_url {
+                        a { class: "tartan-button", href: gm_join, "Join as GM" }
                     }
                     if may_operate && phase == SessionPhase::Running {
                         button {
@@ -1081,7 +1099,7 @@ fn revoke(subject: String, error: Signal<Option<String>>, refresh: EventHandler<
         match revoke_sessions(subject).await {
             Ok(None) => refresh.call(()),
             Ok(Some(code)) => error.set(Some(session_error_message(&code).to_owned())),
-            Err(_) => error.set(Some("unavailable".into())),
+            Err(_) => error.set(Some(session_error_message("unavailable").to_owned())),
         }
     });
 }
@@ -1139,6 +1157,7 @@ mod tests {
             role,
             game,
             join_url: Some("https://play.example.test/_circle/enter".into()),
+            gm_join_url: None,
             play_setup_url: None,
             world_state: driver::WorldState::WorldStopped,
             database: true,
@@ -1431,14 +1450,32 @@ mod tests {
             ] {
                 let mut console = held(role, phase, holder);
                 console.play_setup_url = http::setup_link(console.session.as_ref(), role, &links);
+                console.gm_join_url =
+                    http::gm_join_link(console.session.as_ref(), true, role, &links);
                 let setup = operate && phase == SessionPhase::Setup;
                 let running = operate && phase == SessionPhase::Running;
+                let admin_gm_join =
+                    role == Role::Admin && !holder && phase == SessionPhase::Running;
                 let html = render(ConsoleView::Console(Box::new(console)));
                 assert_eq!(
                     html.contains("https://play.example.test/_circle/setup"),
                     setup
                 );
                 assert_eq!(html.contains("Open Foundry Setup"), setup);
+                assert_eq!(
+                    html.contains("https://play.example.test/_circle/enter?as=gm"),
+                    admin_gm_join
+                );
+                assert_eq!(html.contains("Join as GM"), admin_gm_join);
+                assert_eq!(
+                    http::gm_join_link(
+                        held(role, phase, holder).session.as_ref(),
+                        false,
+                        role,
+                        &links,
+                    ),
+                    None
+                );
                 assert_eq!(html.contains("Cancel session"), setup);
                 assert_eq!(html.contains("Return to Setup"), running);
                 assert_eq!(html.contains("End session"), running);
@@ -1468,5 +1505,20 @@ mod tests {
             assert_eq!(html.contains("Stop unmanaged world"), role == Role::Admin);
             assert!(!html.contains("Start session"));
         }
+    }
+
+    #[test]
+    fn clearing_base_path_server_url_restores_server_fn_requests() {
+        // Dioxus 0.8's `launch()` sets `ROOT_URL` to `"/api"` from
+        // `Dioxus.toml`'s `base_path = "api"`, which panics in
+        // `ClientRequest::new` unless cleared back to `""`.
+        dioxus::fullstack::set_server_url("/api");
+        clear_web_base_path_server_url();
+        let request = dioxus::fullstack::ClientRequest::new(
+            axum::http::Method::POST,
+            "/api/start_session".into(),
+            &(),
+        );
+        assert_eq!(request.url().path(), "/api/start_session");
     }
 }

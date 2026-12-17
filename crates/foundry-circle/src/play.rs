@@ -13,10 +13,11 @@ use std::{
 };
 
 use axum::{
-    extract::State,
+    extract::{Query, State},
     http::{HeaderMap, HeaderValue, StatusCode, header},
     response::{AppendHeaders, Html, IntoResponse, Redirect, Response},
 };
+use serde::Deserialize;
 use chrono::{DateTime, Utc};
 use oidc_app_auth::SessionToken;
 use serde_json::json;
@@ -432,9 +433,19 @@ pub async fn setup(State(state): State<AppState>, headers: HeaderMap) -> Respons
     setup_page(&session_id)
 }
 
-/// `GET /_circle/enter`: map the signed-in player to a Foundry user and relay
-/// a fresh non-admin session cookie for it.
-pub async fn enter(State(state): State<AppState>, headers: HeaderMap) -> Response {
+#[derive(Debug, Default, Deserialize)]
+pub struct EnterQuery {
+    pub r#as: Option<String>,
+}
+
+/// `GET /_circle/enter`: map the signed-in member to a Foundry user and relay
+/// a fresh non-admin session cookie for it. Passing `?as=gm` lets an admin
+/// join an ongoing session with GM privileges without transferring the lease.
+pub async fn enter(
+    State(state): State<AppState>,
+    Query(query): Query<EnterQuery>,
+    headers: HeaderMap,
+) -> Response {
     let Some(auth) = state.auth.as_ref() else {
         return (StatusCode::SERVICE_UNAVAILABLE, "OIDC is not configured").into_response();
     };
@@ -445,6 +456,11 @@ pub async fn enter(State(state): State<AppState>, headers: HeaderMap) -> Respons
         )
             .into_response();
     };
+    let as_gm = match query.r#as.as_deref() {
+        None => false,
+        Some("gm") => true,
+        Some(_) => return lobby_redirect(platform, Denial::SetupOnly),
+    };
     let Some(pool) = state.database.pool().await else {
         return (
             StatusCode::SERVICE_UNAVAILABLE,
@@ -454,11 +470,14 @@ pub async fn enter(State(state): State<AppState>, headers: HeaderMap) -> Respons
     };
     let principal = match play_principal(&state, auth, &pool, &headers, platform).await {
         Ok(Some(principal)) => principal,
-        Ok(None) => return play_login_redirect(ENTER_ROUTE),
+        Ok(None) => return play_login_redirect(if as_gm { ENTER_GM_ROUTE } else { ENTER_ROUTE }),
         Err(response) => return response,
     };
     if !principal.groups.contains(&auth.access_group) {
         return lobby_redirect(platform, Denial::NoAccess);
+    }
+    if as_gm && !principal.is_admin(&auth.admin_group) {
+        return lobby_redirect(platform, Denial::SetupOnly);
     }
     let open = match session::open(&pool).await {
         Ok(open) => open,
@@ -499,6 +518,7 @@ pub async fn enter(State(state): State<AppState>, headers: HeaderMap) -> Respons
         &principal.subject,
         &display_name,
         world,
+        as_gm,
     )
     .await
     {
@@ -665,6 +685,8 @@ const SETUP_ROUTE: &str = "/_circle/setup";
 
 /// Every player's way into the running, adopted world.
 const ENTER_ROUTE: &str = "/_circle/enter";
+/// An admin's way into an ongoing, adopted world as a GM.
+const ENTER_GM_ROUTE: &str = "/_circle/enter?as=gm";
 
 fn play_login_redirect(uri: &str) -> Response {
     let location = format!("/_circle/login?return_to={}", query_value(uri));
@@ -705,6 +727,17 @@ mod tests {
         let location = response.headers()[header::LOCATION].to_str().unwrap();
         assert_eq!(location, "/_circle/login?return_to=/_circle/setup");
         assert_eq!(auth::play_return_to(Some(SETUP_ROUTE)), SETUP_ROUTE);
+    }
+
+    #[test]
+    fn signed_out_admin_gm_enter_visit_preserves_query_across_login() {
+        let response = play_login_redirect(ENTER_GM_ROUTE);
+        let location = response.headers()[header::LOCATION].to_str().unwrap();
+        assert_eq!(location, "/_circle/login?return_to=/_circle/enter%3Fas%3Dgm");
+        assert_eq!(
+            auth::play_return_to(Some(ENTER_GM_ROUTE)),
+            ENTER_GM_ROUTE
+        );
     }
 
     #[test]

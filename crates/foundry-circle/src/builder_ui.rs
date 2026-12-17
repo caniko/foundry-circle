@@ -13,7 +13,7 @@ use tartan_ui_dioxus::{
 };
 
 use crate::{
-    ConsoleShell, Role, Route,
+    AccessDenied, ConsoleShell, LoadError, Role, Route, SignIn,
     builder::{
         AbilityMethod, AbilityRoll, BuilderData, BuilderView, CampaignRules, CampaignView,
         CharactersView, ClassDetails, ClassOption, DETAIL_LABELS, DETAIL_MAX, Decision,
@@ -82,8 +82,7 @@ async fn approve_draft(id: String) -> Result<Option<String>, ServerFnError> {
     Ok(crate::http::builder_store::approve_draft(&id).await)
 }
 
-// Slice one ships these two server functions; the board controls that call
-// them arrive with the DM board.
+// Both actions are scoped to a draft; the server enforces ownership and role.
 #[server]
 async fn grant_reroll(id: String) -> Result<Option<String>, ServerFnError> {
     Ok(crate::http::builder_store::grant_reroll(&id).await)
@@ -108,6 +107,7 @@ pub fn CharactersPage() -> Element {
     let navigator = use_navigator();
     let mut reload = view;
     let create = EventHandler::new(move |world_id: String| {
+        error.set(None);
         spawn(async move {
             match create_draft(world_id).await {
                 Ok(Ok(id)) => {
@@ -120,6 +120,7 @@ pub fn CharactersPage() -> Element {
     });
     let save = EventHandler::new(
         move |(world_id, open, rules): (String, bool, CampaignRules)| {
+            error.set(None);
             spawn(async move {
                 match save_rules(world_id, open, rules).await {
                     Ok(None) => reload.restart(),
@@ -130,6 +131,7 @@ pub fn CharactersPage() -> Element {
         },
     );
     let sync = EventHandler::new(move |world_id: String| {
+        error.set(None);
         spawn(async move {
             match sync_catalog(world_id).await {
                 Ok(Ok(_)) => reload.restart(),
@@ -139,6 +141,7 @@ pub fn CharactersPage() -> Element {
         });
     });
     let ask = EventHandler::new(move |(id, note): (String, String)| {
+        error.set(None);
         spawn(async move {
             match request_changes(id, note).await {
                 Ok(None) => reload.restart(),
@@ -148,6 +151,7 @@ pub fn CharactersPage() -> Element {
         });
     });
     let approve = EventHandler::new(move |id: String| {
+        error.set(None);
         spawn(async move {
             match approve_draft(id).await {
                 Ok(None) => reload.restart(),
@@ -157,6 +161,7 @@ pub fn CharactersPage() -> Element {
         });
     });
     let update = EventHandler::new(move |(action, id): (DraftAction, String)| {
+        error.set(None);
         spawn(async move {
             let result = match action {
                 DraftAction::Reroll => grant_reroll(id).await,
@@ -171,16 +176,10 @@ pub fn CharactersPage() -> Element {
     });
     let view = match &*view.read() {
         Some(Ok(view)) => view.clone(),
-        _ => CharactersView::SignedOut,
-    };
-    let account = match &view {
-        CharactersView::Denied { name } => Some(name.clone()),
-        _ => None,
+        _ => return rsx! { LoadError { characters: true } },
     };
     rsx! {
-        ConsoleShell { account,
-            CharactersBoard { view, create, save, sync, ask, approve, update, error: error() }
-        }
+        CharactersBoard { view, create, save, sync, ask, approve, update, error: error() }
     }
 }
 
@@ -203,6 +202,7 @@ pub fn BuilderPage(id: String) -> Element {
             return;
         }
         busy.set(true);
+        error.set(None);
         let id = patch_id.clone();
         spawn(async move {
             match update_draft(id, patch).await {
@@ -219,6 +219,7 @@ pub fn BuilderPage(id: String) -> Element {
             return;
         }
         busy.set(true);
+        error.set(None);
         let id = roll_id.clone();
         spawn(async move {
             match roll_abilities(id).await {
@@ -237,6 +238,7 @@ pub fn BuilderPage(id: String) -> Element {
             return;
         }
         busy.set(true);
+        error.set(None);
         let id = submit_id.clone();
         spawn(async move {
             match submit_draft(id).await {
@@ -250,18 +252,13 @@ pub fn BuilderPage(id: String) -> Element {
             busy.set(false);
         });
     });
-    let mut view = match (fresh(), &*reload.read()) {
+    let view = match (fresh(), &*reload.read()) {
         (Some(view), _) => view,
         (None, Some(Ok(view))) => view.clone(),
-        _ => BuilderView::Missing,
+        _ => return rsx! { LoadError { characters: true } },
     };
-    if let (true, BuilderView::Ready(data)) = (busy(), &mut view) {
-        data.editable = false;
-    }
     rsx! {
-        ConsoleShell { account: None,
-            BuilderSheet { view, patch, roll, submit, error: error() }
-        }
+        BuilderSheet { view, patch, roll, submit, busy: busy(), error: error() }
     }
 }
 
@@ -323,26 +320,14 @@ fn CharactersBoard(
     update: EventHandler<(DraftAction, String)>,
     error: Option<String>,
 ) -> Element {
+    let account = match &view {
+        CharactersView::Denied { name } => Some(name.clone()),
+        _ => None,
+    };
+    let signed_in = !matches!(view, CharactersView::SignedOut);
     let content = match view {
-        CharactersView::SignedOut => rsx! {
-            DashboardHeader {
-                eyebrow: "Character builder".to_string(),
-                heading: "Sign in to build a character".to_string(),
-                description: "Use your Rauthy account to see your drafts.".to_string(),
-            }
-        },
-        CharactersView::Denied { name } => rsx! {
-            FeedbackBanner {
-                feedback: Feedback {
-                    kind: FeedbackKind::Error,
-                    message: format!("Signed in as {name}, but this account has no Foundry Circle access."),
-                },
-            }
-            EmptyState {
-                heading: "Access not provisioned".to_string(),
-                message: "Ask your GM to add you to the foundry-circle-users group, then sign in again.".to_string(),
-            }
-        },
+        CharactersView::SignedOut => rsx! { SignIn { characters: true } },
+        CharactersView::Denied { name } => rsx! { AccessDenied { name } },
         CharactersView::Ready(data) => {
             let role = data.role;
             let description = if role == Role::Player {
@@ -361,8 +346,7 @@ fn CharactersBoard(
                     CardGrid {
                         for campaign in data.campaigns.iter().filter(|campaign| campaign.open) {
                             article { class: "tartan-card", key: "{campaign.world_id}",
-                                p { class: "tartan-eyebrow", "New character" }
-                                h2 { {campaign.world_id.clone()} }
+                                h3 { {campaign.world_id.clone()} }
                                 p { class: "tartan-muted", {method_summary(&campaign.rules)} }
                                 button {
                                     class: "tartan-button",
@@ -377,10 +361,10 @@ fn CharactersBoard(
                         }
                         for draft in &data.mine {
                             ResourceCard {
+                                key: "{draft.id}",
                                 resource: draft_link(draft),
-                                action_label: "Open".to_string(),
+                                action_label: "Open character".to_string(),
                                 p { class: "tartan-tag", {draft.status.label()} }
-                                p { class: "tartan-muted", {draft_line(draft)} }
                                 DraftControls {
                                     id: draft.id.clone(),
                                     status: draft.status,
@@ -391,10 +375,14 @@ fn CharactersBoard(
                             }
                         }
                     }
-                    if data.mine.is_empty() {
+                    if data.mine.is_empty() && !data.campaigns.iter().any(|campaign| campaign.open) {
                         EmptyState {
                             heading: "No characters yet".to_string(),
-                            message: "Start a draft in an open campaign and the GM will see it here.".to_string(),
+                            message: (if role == Role::Player {
+                                "Ask your GM to open character creation for your campaign."
+                            } else {
+                                "Open character creation for a campaign in Session zero."
+                            }).to_string(),
                         }
                     }
                 }
@@ -418,20 +406,20 @@ fn CharactersBoard(
                     }
                     Panel {
                         title: Some("Party".to_string()),
-                        description: Some("Every draft in your worlds, with its honest rolls and what it still owes.".to_string()),
+                        description: Some("Review your players’ choices, rolls and remaining tasks.".to_string()),
                         if data.party.is_empty() {
                             p { class: "tartan-muted", "Nobody has started a character yet." }
                         } else {
-                            PartyTable {
-                                drafts: data.party.clone(),
+                            PartyRoster {
+                                drafts: data.party,
                                 can_approve: data.can_approve,
-                                play_url: data.play_url.clone(),
+                                play_url: data.play_url,
                                 ask,
                                 approve,
                                 role,
                                 update,
                             }
-                            PartySkills { coverage: data.coverage.clone() }
+                            PartySkills { coverage: data.coverage }
                         }
                     }
                 }
@@ -439,10 +427,12 @@ fn CharactersBoard(
         }
     };
     rsx! {
-        if let Some(message) = error {
-            FeedbackBanner { feedback: Feedback { kind: FeedbackKind::Error, message } }
+        ConsoleShell { account, characters: true, signed_in,
+            if let Some(message) = error {
+                FeedbackBanner { feedback: Feedback { kind: FeedbackKind::Error, message } }
+            }
+            {content}
         }
-        {content}
     }
 }
 
@@ -530,7 +520,7 @@ fn CampaignRulesForm(
             }
             div { class: "builder-sync",
                 button {
-                    class: "tartan-button",
+                    class: "tartan-button secondary",
                     r#type: "button",
                     disabled: !ready,
                     onclick: {
@@ -543,6 +533,9 @@ fn CampaignRulesForm(
                     Some(at) => rsx! { span { class: "tartan-muted", "Last sync: {at}" } },
                     None => rsx! { span { class: "tartan-muted", "Never synced." } },
                 }
+            }
+            if !ready {
+                p { class: "tartan-muted", "Run this world in Foundry to sync its rules." }
             }
             button {
                 class: "tartan-button",
@@ -568,12 +561,9 @@ fn CampaignRulesForm(
     }
 }
 
-/// The DM board: every draft with its status, what it still owes, its class,
-/// species, background, totals and the dice behind its rolls; a submitted draft
-/// can be sent back with a note or approved into the world, and an approved one
-/// links to where it is played.
+/// Group each character's choices and review actions together at every width.
 #[component]
-fn PartyTable(
+fn PartyRoster(
     drafts: Vec<DraftSummary>,
     can_approve: bool,
     play_url: Option<String>,
@@ -583,36 +573,31 @@ fn PartyTable(
     update: EventHandler<(DraftAction, String)>,
 ) -> Element {
     rsx! {
-        table { class: "builder-party",
-            thead {
-                tr {
-                    th { "Character" }
-                    th { "Player" }
-                    th { "Status" }
-                    th { "To do" }
-                    th { "Class" }
-                    th { "Species" }
-                    th { "Background" }
-                    th { "Method" }
-                    th { "Scores" }
-                    th { "Rolls" }
-                    th { "Review" }
-                }
-            }
-            tbody {
-                for draft in drafts {
-                    tr { key: "{draft.id}",
-                        td { a { href: "/api/console/characters/{draft.id}", {draft_title(&draft)} } }
-                        td { {draft.player.clone()} }
-                        td { span { class: "tartan-tag", {draft.status.label()} } }
-                        td { {draft.pending.to_string()} }
-                        td { {draft.class_name.clone().unwrap_or_else(|| "–".into())} }
-                        td { {draft.species_name.clone().unwrap_or_else(|| "–".into())} }
-                        td { {draft.background_name.clone().unwrap_or_else(|| "–".into())} }
-                        td { {method_label(draft.choices.method)} }
-                        td { {scores_line(draft.choices.base.map(|_| draft.totals))} }
-                        td {
-                            if let Some(rolls) = &draft.rolls {
+        div { class: "party-roster",
+            for draft in drafts {
+                article { key: "{draft.id}", class: "party-member",
+                    div {
+                        h3 { a { href: "/api/console/characters/{draft.id}", {draft_title(&draft)} } }
+                        p { class: "tartan-muted", "Player: {draft.player}" }
+                        span { class: "tartan-tag", {draft.status.label()} }
+                        span { " {draft.pending} to do" }
+                    }
+                    div {
+                        dl {
+                            dt { "Class" }
+                            dd { {draft.class_name.as_deref().unwrap_or("–")} }
+                            dt { "Species" }
+                            dd { {draft.species_name.as_deref().unwrap_or("–")} }
+                            dt { "Background" }
+                            dd { {draft.background_name.as_deref().unwrap_or("–")} }
+                            dt { "Method" }
+                            dd { {method_label(draft.choices.method)} }
+                            dt { "Scores" }
+                            dd { {scores_line(draft.choices.base.map(|_| draft.totals))} }
+                        }
+                        if let Some(rolls) = &draft.rolls {
+                            details {
+                                summary { "Rolls" }
                                 for (index, set) in rolls.sets.iter().enumerate() {
                                     span { class: "builder-dice", key: "{index}",
                                         {dice_line(set)}
@@ -621,28 +606,28 @@ fn PartyTable(
                                 }
                             }
                         }
-                        td {
-                            DraftControls {
-                                id: draft.id.clone(),
-                                status: draft.status,
-                                role,
-                                is_owner: false,
-                                update,
-                            }
+                    }
+                    div { class: "actions",
+                        DraftControls {
+                            id: draft.id.clone(),
+                            status: draft.status,
+                            role,
+                            is_owner: false,
+                            update,
+                        }
+                        if draft.status == DraftStatus::Submitted {
                             ChangeRequest {
                                 id: draft.id.clone(),
                                 name: draft_title(&draft),
-                                submitted: draft.status == DraftStatus::Submitted,
                                 ask,
                             }
-                            // Approve is the one world write: only an admin or
-                            // the session-holding GM while the world is ready.
-                            if can_approve && draft.status == DraftStatus::Submitted {
+                            // Approval writes to the running world. Only an
+                            // admin or the session-holding GM can approve.
+                            if can_approve {
                                 button {
                                     id: "approve-{draft.id}",
                                     class: "tartan-button",
                                     r#type: "button",
-                                    // The server refuses an unfinished draft too.
                                     disabled: draft.pending > 0,
                                     onclick: {
                                         let id = draft.id.clone();
@@ -651,14 +636,14 @@ fn PartyTable(
                                     "Approve"
                                 }
                             }
-                            if draft.status == DraftStatus::Approved
-                                && let Some(url) = &play_url {
-                                a {
-                                    id: "play-{draft.id}",
-                                    class: "tartan-button",
-                                    href: "{url}",
-                                    "Play in Foundry"
-                                }
+                        }
+                        if draft.status == DraftStatus::Approved
+                            && let Some(url) = &play_url {
+                            a {
+                                id: "play-{draft.id}",
+                                class: "tartan-button",
+                                href: "{url}",
+                                "Play in Foundry"
                             }
                         }
                     }
@@ -678,37 +663,47 @@ fn DraftControls(
 ) -> Element {
     let staff = role != Role::Player;
     let reroll_id = id.clone();
+    let mut confirming = use_signal(|| false);
+    if status != DraftStatus::Draft {
+        return rsx! {};
+    }
     rsx! {
-        if status == DraftStatus::Draft {
+        div { class: "actions",
             if staff {
                 button {
-                    class: "tartan-button",
+                    class: "tartan-button secondary",
                     r#type: "button",
                     onclick: move |_| update.call((DraftAction::Reroll, reroll_id.clone())),
                     "Grant reroll"
                 }
             }
             if is_owner || staff {
-                button {
-                    class: "tartan-button",
-                    r#type: "button",
-                    onclick: move |_| update.call((DraftAction::Delete, id.clone())),
-                    "Delete draft"
+                if confirming() {
+                    button {
+                        class: "tartan-button danger",
+                        r#type: "button",
+                        onclick: move |_| {
+                            confirming.set(false);
+                            update.call((DraftAction::Delete, id.clone()));
+                        },
+                        "Confirm deletion"
+                    }
+                    button { class: "tartan-button secondary", r#type: "button",
+                        onclick: move |_| confirming.set(false), "Keep draft"
+                    }
+                } else {
+                    button { class: "tartan-button danger", r#type: "button",
+                        onclick: move |_| confirming.set(true), "Delete draft"
+                    }
                 }
             }
         }
     }
 }
 
-/// A submitted draft's "request changes" note; a draft that is not waiting for
-/// review has the form disabled rather than hidden, so the board stays one shape.
+/// Only submitted drafts accept a review note.
 #[component]
-fn ChangeRequest(
-    id: String,
-    name: String,
-    submitted: bool,
-    ask: EventHandler<(String, String)>,
-) -> Element {
+fn ChangeRequest(id: String, name: String, ask: EventHandler<(String, String)>) -> Element {
     let mut note = use_signal(String::new);
     let field = format!("note-{id}");
     rsx! {
@@ -718,14 +713,13 @@ fn ChangeRequest(
                 id: "{field}",
                 name: "{field}",
                 maxlength: "{NOTE_MAX}",
-                disabled: !submitted,
                 value: "{note}",
                 oninput: move |event: FormEvent| note.set(event.value()),
             }
             button {
-                class: "tartan-button",
+                class: "tartan-button secondary",
                 r#type: "button",
-                disabled: !submitted,
+                disabled: note.read().trim().is_empty(),
                 onclick: {
                     let id = id.clone();
                     move |_| ask.call((id.clone(), note()))
@@ -777,20 +771,19 @@ fn BuilderSheet(
     patch: EventHandler<DraftPatch>,
     roll: EventHandler<()>,
     submit: EventHandler<()>,
+    busy: bool,
     error: Option<String>,
 ) -> Element {
     let BuilderView::Ready(data) = view else {
         return rsx! {
-            EmptyState {
-                heading: "Draft not found".to_string(),
-                message: "This draft does not exist, or it belongs to another player.".to_string(),
-                actions: rsx! {
-                    a { class: "tartan-button", href: "/api/console/characters", "Back to characters" }
-                },
+            ConsoleShell { characters: true, signed_in: false,
+                h1 { "Draft not found" }
+                p { "This draft does not exist, or you don’t have access to it." }
+                a { class: "tartan-button", href: "/api/console/characters", "Back to characters" }
             }
         };
     };
-    let editable = data.editable;
+    let editable = data.editable && !busy;
     let name = data.name.clone();
     let method = data.choices.method;
     let base = data.choices.base;
@@ -830,24 +823,29 @@ fn BuilderSheet(
         })
         .collect();
     let scores = data.totals;
-    rsx! {
+    let attribution = data.srd_attribution;
+    let content = rsx! {
         DashboardHeader {
-                eyebrow: "Character builder".to_string(),
-                heading: if name.is_empty() { "Unnamed character".to_string() } else { name.clone() },
-                description: format!("{} · {}", data.status.label(), method_label(method)),
-            }
+            eyebrow: "Character builder".to_string(),
+            heading: if name.is_empty() { "Unnamed character".to_string() } else { name.clone() },
+            description: format!("{} · {}", data.status.label(), method_label(method)),
+        }
+        div { class: "sheet-notices",
             if let Some(message) = error {
                 FeedbackBanner { feedback: Feedback { kind: FeedbackKind::Error, message } }
             }
-            if !editable {
-                p { class: "tartan-muted",
-                    "This draft is read-only: it is {data.status.label().to_lowercase()} or the campaign is closed."
-                }
+            if busy {
+                p { role: "status", "Saving…" }
+            } else if !data.editable {
+                p { class: "tartan-muted", "This character is read-only." }
             }
-            if let Some(note) = &data.dm_note {
-                FeedbackBanner { feedback: Feedback { kind: FeedbackKind::Info, message: format!("DM note: {note}") } }
-            }
-            nav { class: "builder-steps", aria_label: "Steps",
+        }
+        if let Some(note) = &data.dm_note {
+            FeedbackBanner { feedback: Feedback { kind: FeedbackKind::Info, message: format!("DM note: {note}") } }
+        }
+        div { class: "builder-sheet",
+            nav { class: "builder-steps", id: "steps", aria_label: "Steps",
+                strong { "{data.pending.len()} to do" }
                 for (step, count) in counts {
                     a { key: "{step.anchor()}", class: "builder-step", href: "#{step.anchor()}",
                         {step.label()}
@@ -856,6 +854,7 @@ fn BuilderSheet(
                         }
                     }
                 }
+                a { href: "/api/console/characters", "Back to characters" }
             }
             section { id: "class", class: "builder-step-body", aria_label: "Class",
                 h2 { "Class" }
@@ -887,13 +886,16 @@ fn BuilderSheet(
                     patch,
                 }
             }
-            div { id: "abilities",
-                SelectField {
-                    id: "draft-method".to_string(),
-                    label: "Ability method".to_string(),
-                    value: method.map(|method| method.key().to_owned()).unwrap_or_default(),
-                    options,
-                    on_change: on_method,
+            section { id: "abilities", class: "builder-step-body", aria_label: "Abilities",
+                h2 { "Abilities" }
+                fieldset { class: "method", disabled: !editable,
+                    SelectField {
+                        id: "draft-method".to_string(),
+                        label: "Ability method".to_string(),
+                        value: method.map(|method| method.key().to_owned()).unwrap_or_default(),
+                        options,
+                        on_change: on_method,
+                    }
                 }
                 if editable && method == Some(AbilityMethod::Roll) && data.rolls.is_none() {
                     // A granted reroll clears the dice; the select is already on
@@ -906,10 +908,9 @@ fn BuilderSheet(
                         "Roll abilities"
                     }
                 }
-                if let Some(base) = base {
-                    if let Some(method) = method {
-                        AbilityScores { method, base, totals: scores, rolls: data.rolls.clone(), editable, patch }
-                    }
+                if let (Some(base), Some(method)) = (base, method)
+                    && (method != AbilityMethod::Roll || data.rolls.is_some()) {
+                    AbilityScores { method, base, totals: scores, rolls: data.rolls.clone(), editable, patch }
                 }
             }
             section { id: "equipment", class: "builder-step-body", aria_label: "Equipment",
@@ -921,7 +922,8 @@ fn BuilderSheet(
                     patch,
                 }
             }
-            div { id: "details",
+            section { id: "details", class: "builder-step-body", aria_label: "Details",
+                h2 { "Details" }
                 Field { id: "draft-name".to_string(), label: "Character name".to_string(),
                     input {
                         id: "draft-name",
@@ -936,16 +938,15 @@ fn BuilderSheet(
             }
             section { id: "review", class: "builder-step-body", aria_label: "Review",
                 h2 { "Review" }
-                ReviewStep { data: data.as_ref().clone(), submit }
+                ReviewStep { data: *data, editable, submit }
+                a { href: "#steps", "Back to steps" }
             }
-        div { class: "builder-sticky",
-            span { "{data.pending.len()} to do" }
-            a { class: "tartan-button", href: "/api/console/characters", "Back to characters" }
+            if attribution {
+                p { class: "builder-attribution", "{SRD_ATTRIBUTION}" }
+            }
         }
-        if data.srd_attribution {
-            p { class: "builder-attribution", "{SRD_ATTRIBUTION}" }
-        }
-    }
+    };
+    rsx! { ConsoleShell { characters: true, signed_in: true, {content} } }
 }
 
 /// Six rows: pool selects for array and roll, number inputs for point buy and
@@ -1027,6 +1028,7 @@ fn AbilityRow(
             rsx! {
                 input {
                     class: "builder-ability__score",
+                    id: "ability-{field}",
                     r#type: "number",
                     value: "{value}",
                     min: "{min}",
@@ -1045,6 +1047,7 @@ fn AbilityRow(
         _ => rsx! {
             select {
                 class: "builder-ability__score",
+                id: "ability-{field}",
                 disabled: !editable,
                 onchange: move |event: FormEvent| {
                     if let Ok(chosen) = event.value().parse::<u8>() {
@@ -1070,7 +1073,7 @@ fn AbilityRow(
     };
     rsx! {
         div { class: "builder-ability",
-            span { class: "builder-ability__label", "{label}" }
+            label { r#for: "ability-{field}", "{label}" }
             {control}
             span { class: "builder-ability__math", "{value} + {bonus} = {total}" }
             span { class: "builder-ability__modifier", "({modifier})" }
@@ -1112,7 +1115,7 @@ fn DetailsStep(
     rsx! {
         p { class: "tartan-muted", "All of this is optional; your DM reads it with the rest of the draft." }
         for (group, fields) in DETAIL_GROUPS {
-            details { class: "builder-details", open: true, key: "{group}",
+            details { class: "builder-details", key: "{group}",
                 summary { "{group}" }
                 for field in fields.iter() {
                     DetailField {
@@ -1161,7 +1164,7 @@ fn DetailField(
 
 /// The review step: the sheet in brief, the to-do list and the submit button.
 #[component]
-fn ReviewStep(data: BuilderData, submit: EventHandler<()>) -> Element {
+fn ReviewStep(data: BuilderData, editable: bool, submit: EventHandler<()>) -> Element {
     // The labels the decisions hold for the trait keys the draft already has.
     let mut labels: BTreeMap<String, String> = BTreeMap::new();
     let mut features = Vec::new();
@@ -1282,10 +1285,12 @@ fn ReviewStep(data: BuilderData, submit: EventHandler<()>) -> Element {
                 id: "draft-submit",
                 class: "tartan-button",
                 r#type: "button",
-                disabled: !data.editable || !data.pending.is_empty(),
+                disabled: !editable || !data.pending.is_empty(),
                 onclick: move |_| submit.call(()),
                 "Submit for review"
             }
+        } else if data.status == DraftStatus::Approved {
+            p { "Approved. Join the game from the lobby when your GM starts the session." }
         } else {
             p { class: "tartan-muted",
                 "{data.status.label()} — your DM reviews it, and any note they leave shows at the top of this page."
@@ -2241,17 +2246,21 @@ mod tests {
     }
 
     fn render_sheet(view: BuilderView) -> String {
+        render_sheet_state(view, false)
+    }
+
+    fn render_sheet_state(view: BuilderView, busy: bool) -> String {
         #[component]
-        fn Harness(view: BuilderView) -> Element {
+        fn Harness(view: BuilderView, busy: bool) -> Element {
             let patch = EventHandler::new(|_: DraftPatch| ());
             let roll = EventHandler::new(|()| ());
             let submit = EventHandler::new(|()| ());
             rsx! {
-                BuilderSheet { view, patch, roll, submit, error: None }
+                BuilderSheet { view, patch, roll, submit, busy, error: None }
             }
         }
         dioxus::ssr::render_element(rsx! {
-            Harness { view }
+            Harness { view, busy }
         })
     }
 
@@ -2305,8 +2314,17 @@ mod tests {
     }
 
     #[test]
+    fn character_login_returns_to_the_board() {
+        let html = render_board(CharactersView::SignedOut);
+        assert!(html.contains("href=\"/api/auth/login?return_to=/api/console/characters\""));
+        assert!(!html.contains("/api/auth/logout"));
+    }
+
+    #[test]
     fn player_sees_only_own_drafts_and_no_rules_form() {
         let html = render_board(CharactersView::Ready(Box::new(data(Role::Player))));
+        assert!(html.contains("action=\"/api/auth/logout\""));
+        assert!(!html.contains("/api/auth/login"));
         assert!(html.contains("My characters"));
         assert!(html.contains("Al"));
         assert!(html.contains("New character"));
@@ -2369,6 +2387,16 @@ mod tests {
     }
 
     #[test]
+    fn saving_does_not_report_a_locked_character() {
+        let view = BuilderView::Ready(Box::new(builder_data(CampaignRules::default())));
+        let html = render_sheet_state(view, true);
+        assert!(html.contains("Saving"));
+        assert!(!html.contains("read-only"));
+        assert!(submit_disabled(&html));
+        assert!(html.contains("action=\"/api/auth/logout\""));
+    }
+
+    #[test]
     fn locked_draft_renders_read_only() {
         let mut data = builder_data(CampaignRules::default());
         data.status = DraftStatus::Submitted;
@@ -2376,7 +2404,9 @@ mod tests {
         let html = render_sheet(BuilderView::Ready(Box::new(data)));
         assert!(html.contains("Submitted"));
         assert!(html.contains("read-only"));
-        assert!(html.contains("disabled"));
+        let (before_method, _) = html.split_once("id=\"draft-method\"").unwrap();
+        let (_, group) = before_method.rsplit_once("<fieldset").unwrap();
+        assert!(group.split_once('>').unwrap().0.contains("disabled"));
     }
 
     #[test]
@@ -2686,12 +2716,12 @@ mod tests {
         // One row per draft with what the DM reviews: status, open work, the
         // roots' names, the scores and the honest dice.
         assert!(html.contains("Submitted"), "{html}");
-        assert!(html.contains("<td>3</td>"), "{html}");
+        assert!(html.contains("3 to do"), "{html}");
         assert!(html.contains("Cleric"), "{html}");
         assert!(html.contains("Human"), "{html}");
         assert!(html.contains("Acolyte"), "{html}");
         assert!(html.contains("4 3 1 6"), "{html}");
-        // The note form, enabled for a submitted draft.
+        // A submitted draft takes a note, but cannot send an empty one.
         assert!(html.contains("Request changes to Bryn"), "{html}");
         assert!(
             html.contains("note-0b6f4c2e-0000-4000-8000-000000000000"),
@@ -2700,10 +2730,10 @@ mod tests {
         assert!(html.contains("maxlength=\"1000\""), "{html}");
         let tag = html
             .split("<button")
-            .find(|chunk| chunk.contains("Request changes"))
+            .find(|chunk| chunk.contains(">Request changes</button>"))
             .expect("a request button");
         assert!(
-            !tag[..tag.find('>').expect("tag ends")].contains("disabled"),
+            tag[..tag.find('>').expect("tag ends")].contains("disabled"),
             "{html}"
         );
 

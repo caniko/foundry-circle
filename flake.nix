@@ -108,17 +108,19 @@
         fileset = pkgs.lib.fileset.unions [
           (toolchain.craneLib.fileset.commonCargoSources ./.)
           ./crates/foundry-circle/Dioxus.toml
+          ./crates/foundry-circle/console
           ./crates/foundry-circle/migrations
           # Unit tests `include_str!` the transcribed catalog fixtures.
           ./crates/foundry-circle/tests/fixtures
         ];
       };
+      foundryVersion = (builtins.fromTOML (builtins.readFile ./Cargo.toml)).workspace.package.version;
       commonArgs = {
         inherit src;
         pname = "foundry-circle";
+        version = foundryVersion;
         strictDeps = true;
       };
-      foundryVersion = (builtins.fromTOML (builtins.readFile ./Cargo.toml)).workspace.package.version;
       # The shared artifact set is the headless one: the desktop window is
       # excluded here, exactly as the packages and checks that reuse it exclude
       # it, so this build never needs the webkitgtk stack.
@@ -359,6 +361,7 @@
         inherit (dioxusPins) dioxusCli wasmBindgenCli;
         cargoLock = ./Cargo.lock;
         pname = "foundry-circle";
+        version = foundryVersion;
         package = "foundry-circle";
         binary = "foundry-circle";
         serverInstallName = "foundry-circle";

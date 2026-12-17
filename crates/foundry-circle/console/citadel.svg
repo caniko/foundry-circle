@@ -1,0 +1,64 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 520" fill="currentColor" aria-hidden="true">
+  <defs>
+    <linearGradient id="sky" x2="0" y2="1">
+      <stop stop-color="currentColor" stop-opacity=".04"/>
+      <stop offset=".7" stop-color="currentColor" stop-opacity=".44"/>
+      <stop offset="1" stop-color="currentColor" stop-opacity=".08"/>
+    </linearGradient>
+    <linearGradient id="sun" x2="0" y2="1">
+      <stop stop-color="var(--tb-syntax-attribute)"/>
+      <stop offset=".58" stop-color="currentColor"/>
+      <stop offset="1" stop-color="currentColor" stop-opacity=".1"/>
+    </linearGradient>
+    <clipPath id="horizon"><circle cx="320" cy="260" r="200"/></clipPath>
+    <path id="pine" d="M0 0 4 22 2 21 9 37 5 35 12 49 6 46 16 65 9 61 19 80 2 75 2 90H-2L-2 75-20 81-10 62-16 66-6 46-13 50-6 35-10 38-3 20-5 23Z"/>
+    <path id="grove" d="m0 0 3-13 2 8 4-23 4 16 2-4 3 12 4-17 2 4 3-12 5 26 3-18 2 6 2-10 2 12 2-4 2 5 4-19 4 19 2-8 3 11 2-6 2 7 3-16 4 12 3-8 4 20v18H0Z"/>
+    <path id="star" d="m0-10 1.7 8.3L9 0 1.7 1.7 0 10-1.7 1.7-9 0-1.7-1.7Z"/>
+  </defs>
+  <!-- Compass rings and four cardinal points -->
+  <g stroke="currentColor" fill="none">
+    <circle cx="320" cy="260" r="220" opacity=".55"/>
+    <circle cx="320" cy="260" r="211" stroke-dasharray="1 5" opacity=".65"/>
+    <circle cx="320" cy="260" r="200" opacity=".5"/>
+    <path d="M320 10v56m0 388v56M48 260h91m362 0h91M139 79l41 41m280 280 41 41M139 441l41-41M460 120l41-41" opacity=".65"/>
+    <path d="m320 22 6 18-6 17-6-17Zm0 441 6 17-6 18-6-18ZM79 260l21-6 18 6-18 6Zm443 0 18-6 21 6-21 6Z" fill="var(--tb-ui-background)"/>
+  </g>
+  <use href="#star" x="320" y="40"/><use href="#star" x="320" y="480"/>
+  <use href="#star" x="100" y="260"/><use href="#star" x="540" y="260"/>
+  <g clip-path="url(#horizon)">
+    <circle cx="320" cy="260" r="200" fill="url(#sky)"/>
+    <circle cx="320" cy="225" r="127" fill="none" stroke="currentColor" opacity=".45"/>
+    <circle cx="320" cy="225" r="114" fill="url(#sun)"/>
+    <path d="M128 213h63l9-4h39l6 3h26l-49 3H128m225-44h39l6-3h26l11 3h35l-83 2Zm-23 63h111l-17-5h-35l-8 3Zm-163 5h72l-15-3h-18l-7 2Z" fill="var(--tb-ui-foreground)" opacity=".65"/>
+    <path d="M105 266 148 217l12 15 37-54 21 31 8-4 35 48 19-16 26 36 61-19 22-26 13 3 39-48 38 44 14-10 51 59v110H104Z" fill="var(--tb-ui-background)" opacity=".6"/>
+    <path d="m197 178-12 29 9-7 3 8-14 20 24-23 11 4Zm243 6-31 55 21-20-4 13 13-16 13 8-7-15 14 6Z" opacity=".47"/>
+    <path d="m115 260 40-12 20 20 26-18 10 5 13-8 50 38 107-22 26 14 28-23 9 3 20-16 41 17 26-3v95H110Z" fill="var(--tb-ui-background)" opacity=".7"/>
+    <!-- Towers, battlements and the arched causeway -->
+    <g fill="var(--tb-ui-background)">
+      <path d="M234 297v-46l-4-5v-6h5v3h5v-3h5v3h5v-3h5v6l-4 5v8l11-6v-32h-4l11-30 10 30h-4v18l10-7v-33l-4-4v-5l11-29 11 29v5l-4 4v17h4v-40h-4l6-10 9-36 11 36 5 10h-5v27l6 5v-9l7-21 8 21v19l10 10v-27h-4l14-32 13 32h-4v47l8 6v-20h-3l10-24 10 24h-3v35l15 5v35Z"/>
+      <path d="M313 137v-36h2v3c13 3 14-6 30 1l-9 3 7 4c-9-3-15 5-28 1v24Zm52 38v-26h2v3l17-2-6 5 4 2-15 2v16Z"/>
+      <path d="M161 291h113v33h-9q-13-41-26 0h-6q-13-41-26 0h-6q-13-41-26 0h-14Z"/>
+      <path d="m181 349 40-31 19-5 16-14 10-25 16-9 11 3 4-13 13-6 17 3 15 17 29-8 8 15 32 2 10 18 13 9 17 35 39 34H142Z"/>
+    </g>
+    <path d="m267 281 15-12-5 17 14-5-26 22 2-11-28 26 9-15 9-4Zm51-20-18 20 4 6-15 25 5-18-15 9 22-34Zm59 24 19 13 3-8 13 10-7-15Zm-72 43 7-25 10-8-4 12 14-6-4 9Z" opacity=".35"/>
+    <path d="M269 224v7m21-30v9m18-30v10m9-10v10m21 12v8m23-5v11m8-11v11m-16 16v8m-48-23v11m7-11v11m7-11v11m70 7v7m-100-1v6m52-22v6" stroke="currentColor" stroke-width="2.5"/>
+    <path d="M146 348h344v27l-26 11-2 22-140 55-147-33Z" fill="url(#sky)"/>
+    <path d="M206 350h191m-163 5h60m22 0h47m-98 5h63m18 2h48m-163 7h30m25-2h49m-80 8h43m-47 8h65m14-9h41m-53 10h31m-91 8h50m2 6h39m-70 3h27m-34 7h53m-35 7h19m-5 10h25m-46 6h31" fill="none" stroke="currentColor" opacity=".7"/>
+    <g fill="var(--tb-ui-background)">
+      <use href="#grove" x="139" y="327"/><use href="#grove" x="425" y="321"/>
+      <path d="m85 273 60-8 17 15 19 9 14 31 37 17 45 14-73 7-78 3Zm468-12-73 18-20 36-32 6-31 20-45 8 132 13Z"/>
+      <path d="M97 294l72 53 24 4 11 22 37 17 11 23 57 19 70 4-22-21 38-29 11-14 39-13 5-18 80-24v182H94Z"/>
+      <use href="#pine" transform="translate(175 241) scale(1.45)"/>
+      <use href="#pine" transform="translate(149 218) scale(1.8)"/>
+      <use href="#pine" transform="translate(459 244) scale(1.65)"/>
+      <use href="#pine" transform="translate(490 203) scale(2.2)"/>
+      <use href="#pine" transform="translate(423 290) scale(1.13)"/>
+      <use href="#pine" transform="translate(209 307) scale(.8)"/>
+    </g>
+    <path d="m158 318 17 9 16-1-5 3 15 6-27-6Zm302-13-14 12 4-1-13 12 26-14Zm-48 64-15 17-9 1-28 24 33-16-2 4 28-20-15 5 24-14ZM202 366l17 11 7-2 34 31-37-22 7 10-24-14Z" opacity=".45"/>
+  </g>
+  <use href="#star" x="178" y="95"/><use href="#star" x="435" y="128"/>
+  <use href="#star" x="106" y="383"/><use href="#star" x="548" y="170"/>
+  <path d="M227 146q9-2 12 3 3-7 13-8-9 4-12 12-4-5-13-7Zm30-14q5-1 8 2 2-5 8-5l-8 8Z" fill="var(--tb-ui-background)"/>
+  <path d="M82 201h2m68-62h1m63-41h2m46-16h2m9 20h1m-83 49h2m-11 18h1m196-64h1m-12-12h2m77 59h1m35 23h2m-4-64h2m30 47h1m20 75h2m7 81h2m-25 68h1m-47 42h1m-376-75h1m-48 1h2" stroke="currentColor" stroke-width="2"/>
+</svg>

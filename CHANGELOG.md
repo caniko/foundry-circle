@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-17
+
+- Clear Dioxus 0.8's `base_path` fullstack server URL before server function calls so console buttons dispatch cleanly under `/api/*` without panicking or double-prefixing.
+- Allow admins to join another GM's adopted running session with GM privileges via `/_circle/enter?as=gm` while keeping non-admin joins denied.
+- Refine the operator console, lobby, character builder, and responsive GM review cards with improved accessibility and destructive-action confirmations.
+- Pass the workspace version to the Nix Dioxus fullstack derivation so deployed store paths match the release version.
+
 ## [0.2.0] - 2026-12-16
 
 - Reuse play-session and lease facts during scene loads without extending

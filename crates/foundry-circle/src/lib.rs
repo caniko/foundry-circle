@@ -7,9 +7,7 @@
 use dioxus::prelude::*;
 use serde::{Deserialize, Serialize};
 use tartan_ui_core::{Feedback, FeedbackKind, Metric};
-use tartan_ui_dioxus::{
-    CardGrid, DashboardHeader, EmptyState, FeedbackBanner, MetricStrip, TagList,
-};
+use tartan_ui_dioxus::{DashboardHeader, FeedbackBanner, MetricStrip};
 use theme_broker::{Mode, role, stylesheet};
 
 #[cfg(all(test, feature = "server"))]
@@ -261,7 +259,7 @@ fn LobbyPage() -> Element {
     });
     let view = match &*view.read() {
         Some(Ok(view)) => view.clone(),
-        _ => ConsoleView::SignedOut,
+        _ => return rsx! { LoadError { characters: false } },
     };
     rsx! {
         Lobby { view, refresh }
@@ -294,362 +292,8 @@ fn broker_label(state: driver::WorldState) -> &'static str {
     }
 }
 
-/// Lobby-only bridge and layout. Palette values stay in the producer
-/// stylesheet; this file contains no copied palette values.
-pub const STYLES: &str = r##"
-:where(html, body) {
-  margin: 0;
-  padding: 0;
-}
-
-.lobby {
-  /* The pinned tartan stylesheet still uses literal --tartan-* values, so the
-     broker aliases are rebound once at this scope instead of per component. */
-  --tb-ui-accent: var(--lobby-orange);
-  --tb-ui-focus: var(--lobby-orange);
-  --tb-ui-link: var(--lobby-orange);
-  --tartan-paper: var(--tb-ui-background);
-  --tartan-ink: var(--tb-ui-foreground);
-  --tartan-muted: var(--tb-ui-foreground-muted);
-  --tartan-line: var(--tb-ui-border);
-  --tartan-accent: var(--lobby-orange);
-  --tartan-accent-soft: var(--tb-ui-selection-background);
-  --tartan-on-accent: var(--tb-ui-background);
-  --tartan-surface: var(--tb-ui-surface);
-  --tartan-danger: var(--tb-status-error);
-  --tartan-warning: var(--tb-status-warning);
-  --tartan-success: var(--tb-status-success);
-  --tartan-info: var(--tb-status-info);
-  --tartan-focus: var(--lobby-orange);
-  min-height: 100vh;
-  background: var(--tb-ui-background);
-  color: var(--tb-ui-foreground);
-  font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
-  font-size: 14px;
-  line-height: 1.5;
-  -webkit-font-smoothing: antialiased;
-}
-
-/* :where keeps the reset below every single-class rule it could otherwise
-   override. */
-:where(.lobby) :where(*, *::before, *::after) {
-  box-sizing: border-box;
-}
-
-:where(.lobby) button {
-  border: 0;
-  font: inherit;
-  cursor: pointer;
-}
-
-/* The pinned tartan rulesets hardcode white surfaces and white button text,
-   which the dark palette has to override. */
-.lobby .tartan-card {
-  background: var(--tb-ui-background-alt);
-}
-
-.lobby .tartan-button {
-  color: var(--tb-ui-background);
-}
-
-.lobby .tartan-button:disabled,
-.lobby .tartan-button:disabled:hover {
-  cursor: not-allowed;
-  transform: none;
-  filter: none;
-  box-shadow: none;
-  opacity: 0.6;
-}
-
-.lobby .tartan-feedback {
-  background: var(--tb-ui-surface);
-  color: var(--tb-ui-foreground);
-}
-
-.lobby .tartan-feedback--error {
-  border-color: var(--tb-status-error);
-}
-
-.lobby .tartan-card-grid > * {
-  min-width: 0;
-}
-
-.lobby .tartan-tag,
-.lobby .tartan-metric strong,
-.lobby .tartan-dashboard-header h1,
-.lobby .tartan-resource-card h2 {
-  overflow-wrap: anywhere;
-}
-
-.lobby-skip {
-  position: absolute;
-  top: 0;
-  left: 0;
-  transform: translateY(-150%);
-  margin: .5rem;
-  border: 1px solid var(--lobby-orange);
-  border-radius: .25rem;
-  background: var(--tb-ui-background);
-  color: var(--tb-ui-foreground);
-  padding: .5rem .75rem;
-  text-decoration: none;
-}
-
-/* Focused, the link joins the flow above the header instead of covering the
-   brand. */
-.lobby-skip:focus {
-  position: static;
-  transform: none;
-}
-
-.lobby-header {
-  border-bottom: 1px solid var(--tb-ui-border);
-}
-
-.lobby-header__inner {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: .5rem 1rem;
-  width: min(100% - 1.5rem, 76rem);
-  min-height: 3.5rem;
-  margin: 0 auto;
-}
-
-.lobby-brand {
-  color: var(--tb-ui-foreground);
-  font-weight: 700;
-  text-decoration: none;
-}
-
-.lobby-account {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: .5rem .75rem;
-  min-width: 0;
-}
-
-.lobby-account__name {
-  color: var(--tb-ui-foreground-muted);
-  overflow-wrap: anywhere;
-}
-
-.lobby-sessions {
-  display: grid;
-  gap: .5rem;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-.lobby-session {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: .5rem .75rem;
-}
-
-.lobby-main {
-  width: min(100% - 1.5rem, 76rem);
-  margin: 0 auto;
-  padding: 2rem 0 3rem;
-}
-
-.lobby :where(a, button):focus-visible {
-  outline: 2px solid var(--lobby-orange);
-  outline-offset: 2px;
-}
-
-@media (max-width: 30rem) {
-  .lobby-header__inner {
-    align-items: flex-start;
-    flex-direction: column;
-    padding-block: .75rem;
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .lobby :where(*, *::before, *::after) {
-    animation-duration: .01ms;
-    animation-iteration-count: 1;
-    scroll-behavior: auto;
-    transition-duration: .01ms;
-  }
-}
-
-/* Character builder: rule forms, ability rows, the party table and the sticky
-   "to do" bar. Palette values only through the broker aliases. */
-.builder-form {
-  display: grid;
-  gap: .5rem;
-  margin: 0 0 1.5rem;
-  border: 1px solid var(--tb-ui-border);
-  border-radius: .5rem;
-  padding: .75rem;
-}
-
-.builder-form legend {
-  font-weight: 700;
-}
-
-.builder-steps {
-  display: flex;
-  flex-wrap: wrap;
-  gap: .375rem .75rem;
-  margin: 1rem 0;
-  padding: 0;
-}
-
-.builder-step {
-  display: inline-flex;
-  align-items: center;
-  gap: .375rem;
-  color: var(--tb-ui-foreground);
-  text-decoration: none;
-}
-
-.builder-step__count {
-  border: 1px solid var(--tb-ui-border);
-  border-radius: 999px;
-  padding: 0 .375rem;
-  color: var(--tb-ui-foreground-muted);
-  font-variant-numeric: tabular-nums;
-}
-
-.builder-step-body,
-.builder-classes,
-.builder-decision {
-  display: grid;
-  gap: .25rem;
-  margin: 1rem 0;
-}
-
-.builder-classes,
-.builder-decision {
-  border: 1px solid var(--tb-ui-border);
-  border-radius: .5rem;
-  padding: .75rem;
-}
-
-.builder-classes legend,
-.builder-decision legend {
-  font-weight: 700;
-}
-
-.builder-abilities {
-  display: grid;
-  gap: .25rem;
-  margin: 1rem 0;
-}
-
-.builder-ability {
-  display: grid;
-  grid-template-columns: 8rem 6rem auto 3rem;
-  align-items: center;
-  gap: .5rem;
-}
-
-.builder-ability__score {
-  font: inherit;
-  padding: .25rem;
-}
-
-.builder-ability__math {
-  color: var(--tb-ui-foreground-muted);
-  font-variant-numeric: tabular-nums;
-}
-
-.builder-ability__modifier,
-.builder-points {
-  color: var(--tb-ui-foreground-muted);
-}
-
-.builder-asi {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr));
-  gap: .5rem .75rem;
-}
-
-.builder-asi label {
-  display: grid;
-  gap: .25rem;
-}
-
-.builder-asi select {
-  font: inherit;
-  padding: .25rem;
-}
-
-.builder-party {
-  border-collapse: collapse;
-  width: 100%;
-}
-
-.builder-party :where(th, td) {
-  border-bottom: 1px solid var(--tb-ui-border);
-  padding: .375rem .5rem;
-  text-align: left;
-  vertical-align: top;
-}
-
-.builder-dice {
-  display: inline-block;
-  margin-right: .75rem;
-  font-variant-numeric: tabular-nums;
-  letter-spacing: .08em;
-}
-
-.builder-pending {
-  margin: 1rem 0;
-  padding-left: 1.25rem;
-}
-
-.builder-details {
-  margin: .5rem 0;
-  border: 1px solid var(--tb-ui-border);
-  border-radius: .5rem;
-  padding: .75rem;
-}
-
-.builder-details summary {
-  cursor: pointer;
-  font-weight: 700;
-}
-
-.builder-details textarea,
-.builder-note textarea {
-  font: inherit;
-  width: 100%;
-  min-height: 4rem;
-}
-
-.builder-note {
-  display: grid;
-  gap: .25rem;
-}
-
-.builder-sticky {
-  position: sticky;
-  bottom: 0;
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: .5rem;
-  margin-top: 1.5rem;
-  border-top: 1px solid var(--tb-ui-border);
-  background: var(--tb-ui-background-alt);
-  padding: .75rem 0;
-}
-
-@media (max-width: 30rem) {
-  .builder-ability {
-    grid-template-columns: 1fr 5rem auto 2.5rem;
-  }
-}
-"##;
+/// Layout and theme-broker aliases for the console and character builder.
+pub const STYLES: &str = include_str!("../console/console.css");
 
 /// Pure lobby rendering. `LobbyPage` resolves the server view and delegates
 /// here so every view is renderable without a server.
@@ -660,86 +304,141 @@ fn Lobby(view: ConsoleView, refresh: EventHandler<()>) -> Element {
         ConsoleView::Denied { name } => Some(name.clone()),
         ConsoleView::Console(data) => Some(data.name.clone()),
     };
+    let signed_in = account.is_some();
     let content = match view {
-        ConsoleView::SignedOut => rsx! {
-            DashboardHeader {
-                eyebrow: "Foundry Circle".to_string(),
-                heading: "Sign in to play".to_string(),
-                description: "Use your Rauthy account to see the live game.".to_string(),
-            }
-        },
-        ConsoleView::Denied { name } => rsx! {
-            FeedbackBanner {
-                feedback: Feedback {
-                    kind: FeedbackKind::Error,
-                    message: format!("Signed in as {name}, but this account has no Foundry Circle access."),
-                },
-            }
-            EmptyState {
-                heading: "Access not provisioned".to_string(),
-                message: "Ask your GM to add you to the foundry-circle-users group, then sign in again.".to_string(),
-            }
-        },
+        ConsoleView::SignedOut => rsx! { SignIn { characters: false } },
+        ConsoleView::Denied { name } => rsx! { AccessDenied { name } },
         ConsoleView::Console(data) => {
-            let (eyebrow, heading, description) = match data.role {
-                Role::Admin => (
-                    "Admin console",
-                    "World operator console",
-                    "A typed broker for the active Foundry world.",
-                ),
-                Role::Gm => (
-                    "GM lobby",
-                    "Run the table",
-                    "Create worlds in Foundry setup, then invite your players.",
-                ),
-                Role::Player => (
-                    "Player lobby",
-                    "Tonight at the table",
-                    "Join the live game when you are ready.",
-                ),
+            let role = data.role;
+            let heading = match role {
+                Role::Admin => "Admin console",
+                Role::Gm => "GM lobby",
+                Role::Player => "Player lobby",
+            };
+            // The play host redirects entry back here unless the lease is
+            // running and the world has been adopted, even for the holder.
+            let running = data
+                .session
+                .as_ref()
+                .is_some_and(|s| s.phase == SessionPhase::Running);
+            let join = running && !data.adoption_pending;
+            let game = game_card(&data, running, join);
+            let mut data = *data;
+            let users = std::mem::take(&mut data.session_users);
+            let invite = if role != Role::Player && join {
+                data.join_url.take()
+            } else {
+                None
             };
             rsx! {
-                // One-line soft refresh while the world starts.
                 document::Meta { http_equiv: "refresh", content: "60" }
-                DashboardHeader {
-                    eyebrow: eyebrow.to_string(),
-                    heading: heading.to_string(),
-                    description: description.to_string(),
+                div { class: "lobby-heading",
+                    h1 { "{heading}" }
+                    button {
+                        class: "tartan-button secondary", r#type: "button",
+                        onclick: move |_| refresh.call(()),
+                        "Refresh"
+                    }
                 }
-                if data.role == Role::Admin {
+                if role == Role::Admin {
                     MetricStrip {
                         metrics: vec![
                             Metric { label: "Broker state".into(), value: broker_label(data.world_state).into(), description: None },
                             Metric { label: "Database".into(), value: if data.database { "Ready" } else { "Down" }.into(), description: None },
-                            Metric { label: "Your role".into(), value: "Admin".into(), description: None },
                         ],
                     }
                 }
-                CardGrid {
-                    GameCard { data: data.as_ref().clone() }
-                    SessionCard { data: data.as_ref().clone(), refresh }
-                    if data.role == Role::Admin && !data.session_users.is_empty() {
-                        SessionsCard { users: data.session_users.clone(), refresh }
-                    }
-                    if data.role != Role::Player {
-                        InviteCard { join_url: data.join_url.clone() }
-                    }
+                div { class: "lobby-table",
+                    {game}
+                    SessionCard { data, refresh }
+                }
+                if let Some(url) = invite {
+                    InviteCard { url }
+                }
+                if role == Role::Admin && !users.is_empty() {
+                    SessionsCard { users, refresh }
                 }
             }
         }
     };
     rsx! {
-        ConsoleShell { account, {content} }
+        ConsoleShell { account, signed_in, characters: false, {content} }
     }
 }
 
-/// The document head, brand header and one main landmark, shared by every
-/// console page. `account` is the display name when the page knows it.
 #[component]
-fn ConsoleShell(account: Option<String>, children: Element) -> Element {
-    let accent = orange();
+fn SignIn(characters: bool) -> Element {
+    let (heading, description, href) = if characters {
+        (
+            "Sign in to build a character",
+            "Start a character, continue a draft or send it to your GM for review.",
+            "/api/auth/login?return_to=/api/console/characters",
+        )
+    } else {
+        (
+            "Sign in to play",
+            "Join your group’s Foundry VTT session or work on your character between games.",
+            "/api/auth/login",
+        )
+    };
     rsx! {
-        document::Title { "Foundry Circle" }
+        section { class: "welcome",
+            div { class: "welcome-copy",
+                DashboardHeader {
+                    eyebrow: (if characters { "Character builder" } else { "Game lobby" }).to_owned(),
+                    heading: heading.to_owned(),
+                    description: description.to_owned(),
+                }
+                a { class: "tartan-button", href,
+                    "Sign in with Rauthy"
+                    svg { view_box: "0 0 24 24", width: "20", height: "20", fill: "none", stroke: "currentColor", stroke_width: "2", "aria-hidden": "true",
+                        path { d: "M4 12h16m-7-7 7 7-7 7" }
+                    }
+                }
+            }
+            // Static, local artwork only. Inline SVG inherits the broker palette.
+            div { class: "citadel", aria_hidden: "true", dangerous_inner_html: include_str!("../console/citadel.svg") }
+        }
+    }
+}
+
+#[component]
+fn AccessDenied(name: String) -> Element {
+    rsx! {
+        h1 { "Access not provisioned" }
+        FeedbackBanner {
+            feedback: Feedback {
+                kind: FeedbackKind::Error,
+                message: format!("Signed in as {name}, but this account has no Foundry Circle access."),
+            },
+        }
+        p { "Ask your GM to add you to the foundry-circle-users group, then sign in again." }
+    }
+}
+
+#[component]
+fn LoadError(characters: bool) -> Element {
+    rsx! {
+        ConsoleShell { characters, signed_in: false,
+            h1 { "Could not load this page" }
+            p { role: "alert", "Check your connection and try again." }
+            a { class: "tartan-button", href: "", "Try again" }
+        }
+    }
+}
+
+/// Character views know membership but do not carry the account name.
+#[component]
+fn ConsoleShell(
+    characters: bool,
+    signed_in: bool,
+    account: Option<String>,
+    children: Element,
+) -> Element {
+    let accent = orange();
+    let title = if characters { "Characters" } else { "Lobby" };
+    rsx! {
+        document::Title { "{title} · Foundry Circle" }
         document::Stylesheet { href: tartan_ui_dioxus::SHARED_STYLES }
         document::Style { {stylesheet()} }
         document::Style { {STYLES} }
@@ -747,16 +446,24 @@ fn ConsoleShell(account: Option<String>, children: Element) -> Element {
             a { class: "lobby-skip", href: "#main", "Skip to content" }
             header { class: "lobby-header",
                 div { class: "lobby-header__inner",
-                    a { class: "lobby-brand", href: "/api/console", "Foundry Circle" }
-                    div { class: "lobby-account",
-                        a { class: "tartan-button", href: "/api/console/characters", "Characters" }
-                        if let Some(name) = account {
-                            span { class: "lobby-account__name", {name} }
-                            form { class: "lobby-signout", method: "post", action: "/api/auth/logout",
-                                button { r#type: "submit", class: "tartan-button", "Sign out" }
+                    a { class: "lobby-brand", href: "/api/console",
+                        svg { view_box: "0 0 36 36", width: "36", height: "36", "aria-hidden": "true", fill: "none", stroke: "currentColor", stroke_width: "1.5", stroke_linejoin: "round",
+                            path { d: "m18 2 14 8v16l-14 8-14-8V10Zm0 0v7L4 10l5 14-5 2m28 0-5-2 5-14-14-1-9 15h18L18 9m-9 15 9 10 9-10" }
+                        }
+                        "Foundry Circle"
+                    }
+                    nav { aria_label: "Console",
+                        a { href: "/api/console", aria_current: (!characters).then_some("page"), "Lobby" }
+                        a { href: "/api/console/characters", aria_current: characters.then_some("page"), "Characters" }
+                    }
+                    if signed_in {
+                        div { class: "lobby-account",
+                            if let Some(name) = account {
+                                span { class: "lobby-account__name", {name} }
                             }
-                        } else {
-                            a { class: "tartan-button", href: "/api/auth/login", "Sign in" }
+                            form { method: "post", action: "/api/auth/logout",
+                                button { r#type: "submit", class: "tartan-button secondary", "Sign out" }
+                            }
                         }
                     }
                 }
@@ -766,68 +473,55 @@ fn ConsoleShell(account: Option<String>, children: Element) -> Element {
     }
 }
 
-#[component]
-fn GameCard(data: ConsoleData) -> Element {
-    match data.game {
-        LiveGame::Live(game) => {
-            let title = game
-                .world
-                .clone()
-                .unwrap_or_else(|| "Untitled world".into());
-            let subtitle = [game.system.clone(), game.system_version.clone()]
-                .into_iter()
-                .flatten()
-                .collect::<Vec<_>>()
-                .join(" ");
-            let mut tags = Vec::new();
-            tags.extend(game.system.clone());
-            tags.extend(game.version.as_ref().map(|v| format!("v{v}")));
-            let mut metrics = Vec::new();
-            if let Some(active) = game.users_active {
-                metrics.push(Metric {
-                    label: "Online now".into(),
-                    value: active.to_string(),
-                    description: None,
-                });
+fn game_card(data: &ConsoleData, running: bool, join: bool) -> Element {
+    let content = match &data.game {
+        LiveGame::Live(game) => rsx! {
+            p { class: "game-status", "Live now" }
+            h2 { {game.world.as_deref().unwrap_or("Untitled world")} }
+            p { class: "tartan-muted",
+                if let Some(system) = &game.system { "{system} " }
+                if let Some(version) = &game.system_version { "{version} " }
+                if let Some(version) = &game.version { "Foundry v{version}" }
             }
-            if let Some(users) = game.users {
-                metrics.push(Metric {
-                    label: "Players".into(),
-                    value: users.to_string(),
-                    description: None,
-                });
-            }
-            rsx! {
-                article { class: "tartan-card tartan-resource-card",
-                    div { class: "tartan-resource-card__body",
-                        p { class: "tartan-eyebrow", "Live now" }
-                        h2 { {title} }
-                        p { class: "tartan-muted", {subtitle} }
-                        TagList { tags }
-                        if !metrics.is_empty() {
-                            MetricStrip { metrics }
-                        }
-                    }
-                    div { class: "tartan-metrics",
-                        if let Some(join) = data.join_url {
-                            a { class: "tartan-button", href: join, "Join game" }
-                        }
-                    }
+            div { class: "game-counts",
+                if let Some(active) = game.users_active {
+                    span { strong { "{active}" } " online now" }
+                }
+                if let Some(users) = game.users {
+                    span { strong { "{users}" } " players" }
                 }
             }
-        }
-        other => {
-            let message = match other {
-                LiveGame::Unreachable => "Foundry is not answering. Check back in a moment.",
-                _ if data.role == Role::Player => {
-                    "Your GM has not launched a world yet. Check back soon."
+        },
+        _ if running => rsx! {
+            h2 { "Game in progress" }
+            p { class: "tartan-muted", "World details are unavailable right now." }
+        },
+        LiveGame::Unreachable => rsx! {
+            h2 { "Foundry isn’t responding" }
+            p { class: "tartan-muted", "Refresh the lobby in a moment to check again." }
+        },
+        LiveGame::None => rsx! {
+            h2 { "No game is live right now" }
+            p { class: "tartan-muted",
+                if data.role == Role::Player {
+                    "The join link will appear here when your GM starts the game."
+                } else {
+                    "Launch a world from Setup to invite your players."
                 }
-                _ => "Launch a world from Setup, then share the join link with your players.",
-            };
-            rsx! {
-                div {
-                    EmptyState { heading: "No game is live right now".to_string(), message: message.to_string() }
+            }
+        },
+    };
+    rsx! {
+        article { class: "tartan-card game",
+            {content}
+            if join {
+                if let Some(url) = &data.join_url {
+                    a { class: "tartan-button", href: "{url}", "Join game" }
+                } else {
+                    p { "No play link is configured. Contact the server admin." }
                 }
+            } else if data.adoption_pending {
+                p { "Players can join once world setup is complete." }
             }
         }
     }
@@ -877,10 +571,10 @@ fn SessionCard(data: ConsoleData, refresh: EventHandler<()>) -> Element {
                 "A world is running outside any session. An admin must stop it before a session can start."
             }
             if data.role == Role::Admin {
-                div { class: "tartan-metrics",
+                div { class: "actions",
                     if confirm_unmanaged() {
                         button {
-                            class: "tartan-button",
+                            class: "tartan-button danger",
                             r#type: "button",
                             onclick: move |_| {
                                 confirm_unmanaged.set(false);
@@ -896,7 +590,7 @@ fn SessionCard(data: ConsoleData, refresh: EventHandler<()>) -> Element {
                         }
                     } else {
                         button {
-                            class: "tartan-button",
+                            class: "tartan-button danger",
                             r#type: "button",
                             onclick: move |_| confirm_unmanaged.set(true),
                             "Stop unmanaged world"
@@ -928,35 +622,26 @@ fn SessionCard(data: ConsoleData, refresh: EventHandler<()>) -> Element {
             let stop_id = session.id.clone();
             let force_id = session.id.clone();
             let play_setup = data.play_setup_url.clone();
-            let join_url = data.join_url.clone();
             let gm_join_url = data.gm_join_url.clone();
-            // reports a running world; this is the lease-driven fallback.
-            let session_join =
-                phase == SessionPhase::Running && !matches!(&data.game, LiveGame::Live(_));
             let adoption_pending = data.adoption_pending && may_operate;
             rsx! {
                 p { class: "tartan-muted", "Session held by {holder}." }
                 p { class: "tartan-tag", {phase_label(phase)} }
                 if adoption_pending {
                     p { class: "tartan-muted",
-                        "This world has not finished setup. Return to Setup and relaunch the world to finish setup."
+                        "Return to Setup and relaunch the world before players can join."
                     }
                 }
-                div { class: "tartan-metrics",
+                div { class: "actions",
                     if let Some(setup) = play_setup {
                         a { class: "tartan-button", href: setup, "Open Foundry Setup" }
                     }
-                    if session_join {
-                        if let Some(join) = join_url {
-                            a { class: "tartan-button", href: join, "Join game" }
-                        }
-                    }
                     if let Some(gm_join) = gm_join_url {
-                        a { class: "tartan-button", href: gm_join, "Join as GM" }
+                        a { class: "tartan-button secondary", href: gm_join, "Join as GM" }
                     }
                     if may_operate && phase == SessionPhase::Running {
                         button {
-                            class: "tartan-button",
+                            class: "tartan-button secondary",
                             r#type: "button",
                             onclick: move |_| apply(SessionCall::Setup(setup_id.clone()), error, refresh),
                             "Return to Setup"
@@ -964,7 +649,7 @@ fn SessionCard(data: ConsoleData, refresh: EventHandler<()>) -> Element {
                     }
                     if may_operate && phase != SessionPhase::Ending {
                         button {
-                            class: "tartan-button",
+                            class: "tartan-button danger",
                             r#type: "button",
                             onclick: move |_| apply(SessionCall::Stop(stop_id.clone()), error, refresh),
                             if phase == SessionPhase::Setup { "Cancel session" } else { "End session" }
@@ -978,14 +663,14 @@ fn SessionCard(data: ConsoleData, refresh: EventHandler<()>) -> Element {
                     ) {
                         if phase == SessionPhase::Ending {
                             button {
-                                class: "tartan-button",
+                                class: "tartan-button danger",
                                 r#type: "button",
                                 onclick: move |_| apply(SessionCall::ForceStop(ForceStop::Session { id: force_id.clone() }), error, refresh),
                                 "Force cancel session"
                             }
                         } else if confirm_force().as_deref() == Some(force_id.as_str()) {
                             button {
-                                class: "tartan-button",
+                                class: "tartan-button danger",
                                 r#type: "button",
                                 onclick: move |_| {
                                     confirm_force.set(None);
@@ -1001,7 +686,7 @@ fn SessionCard(data: ConsoleData, refresh: EventHandler<()>) -> Element {
                             }
                         } else {
                             button {
-                                class: "tartan-button",
+                                class: "tartan-button danger",
                                 r#type: "button",
                                 onclick: move |_| confirm_force.set(Some(force_id.clone())),
                                 "Force cancel session"
@@ -1014,8 +699,7 @@ fn SessionCard(data: ConsoleData, refresh: EventHandler<()>) -> Element {
     };
     rsx! {
         article { class: "tartan-card",
-            p { class: "tartan-eyebrow", "Game session" }
-            h2 { "One table at a time" }
+            h2 { "Game session" }
             if let Some(message) = banner_error {
                 FeedbackBanner { feedback: Feedback { kind: FeedbackKind::Error, message } }
             }
@@ -1063,15 +747,15 @@ fn SessionsCard(users: Vec<SessionUser>, refresh: EventHandler<()>) -> Element {
     let error = use_signal(|| None::<String>);
     rsx! {
         article { class: "tartan-card",
-            p { class: "tartan-eyebrow", "Active sessions" }
-            h2 { "Revoke sessions" }
+            h2 { "Active sessions" }
+            p { class: "tartan-muted", "Revoking sessions signs the account out of both the console and the game." }
             if let Some(message) = error() {
                 FeedbackBanner { feedback: Feedback { kind: FeedbackKind::Error, message } }
             }
             ul { class: "lobby-sessions",
                 for user in users {
                     li { class: "lobby-session",
-                        span { class: "lobby-account__name", {user.name} }
+                        span { class: "lobby-account__name", "{user.name}" }
                         if let Some(email) = user.email {
                             span { class: "tartan-muted", {email} }
                         }
@@ -1079,7 +763,8 @@ fn SessionsCard(users: Vec<SessionUser>, refresh: EventHandler<()>) -> Element {
                             span { class: "tartan-tag", {kind} }
                         }
                         button {
-                            class: "tartan-button",
+                            class: "tartan-button danger",
+                            aria_label: "Revoke sessions for {user.name}",
                             r#type: "button",
                             onclick: {
                                 let subject = user.subject.clone();
@@ -1100,9 +785,12 @@ fn revoke(subject: String, error: Signal<Option<String>>, refresh: EventHandler<
     let mut error = error;
     spawn(async move {
         match revoke_sessions(subject).await {
-            Ok(None) => refresh.call(()),
+            Ok(None) => {
+                error.set(None);
+                refresh.call(());
+            }
             Ok(Some(code)) => error.set(Some(session_error_message(&code).to_owned())),
-            Err(_) => error.set(Some(session_error_message("unavailable").to_owned())),
+            Err(_) => error.set(Some(session_error_message("unavailable").into())),
         }
     });
 }
@@ -1132,18 +820,12 @@ fn session_error_message(code: &str) -> &'static str {
 }
 
 #[component]
-fn InviteCard(join_url: Option<String>) -> Element {
+fn InviteCard(url: String) -> Element {
     rsx! {
         article { class: "tartan-card",
-            p { class: "tartan-eyebrow", "Invite players" }
             h2 { "Share the join link" }
-            if let Some(url) = join_url {
-                // ponytail: select-all on click, no clipboard JS; add a Copy button if the shared UI grows one.
-                p { class: "tartan-tag", style: "user-select: all", {url} }
-            }
-            p { class: "tartan-muted",
-                "Players join with their Rauthy account. The broker creates each Foundry user on first entry; nobody types a Foundry password."
-            }
+            p { class: "tartan-muted", "Copy this link for your players. They sign in with Rauthy, not a Foundry password." }
+            input { class: "invite-link", aria_label: "Join link", readonly: true, value: "{url}" }
         }
     }
 }
@@ -1235,19 +917,36 @@ mod tests {
 
     #[test]
     fn player_view_joins_the_game_without_setup() {
-        let html = render(ConsoleView::Console(Box::new(data(Role::Player, live()))));
+        let console = ConsoleData {
+            game: live(),
+            ..held(Role::Player, SessionPhase::Running, false)
+        };
+        let html = render(ConsoleView::Console(Box::new(console)));
         assert!(html.contains("Join game"));
         assert!(!html.contains("Open Setup"));
         assert!(html.contains("action=\"/api/auth/logout\""));
     }
 
     #[test]
-    fn gm_view_shows_the_invite_card() {
+    fn gm_can_share_only_when_players_can_enter() {
+        let mut console = held(Role::Gm, SessionPhase::Running, true);
+        console.game = live();
+        let html = render(ConsoleView::Console(Box::new(console.clone())));
+        assert!(html.contains("Share the join link"));
+        for phase in [SessionPhase::Setup, SessionPhase::Ending] {
+            console.session.as_mut().unwrap().phase = phase;
+            let html = render(ConsoleView::Console(Box::new(console.clone())));
+            assert!(!html.contains("/_circle/enter"));
+        }
+        console.session = None;
+        console.unmanaged_world = true;
+        assert!(!render(ConsoleView::Console(Box::new(console))).contains("/_circle/enter"));
+
         let html = render(ConsoleView::Console(Box::new(data(
             Role::Gm,
             LiveGame::None,
         ))));
-        assert!(html.contains("Share the join link"));
+        assert!(!html.contains("Share the join link"));
         assert!(html.contains("Launch a world from Setup"));
     }
 
@@ -1381,6 +1080,7 @@ mod tests {
         console.adoption_pending = true;
         let html = render(ConsoleView::Console(Box::new(console)));
         assert!(html.contains("Return to Setup and relaunch the world"));
+        assert!(!html.contains("/_circle/enter"));
         // Players get no actionable Setup advice.
         let console = ConsoleData {
             adoption_pending: true,
@@ -1388,6 +1088,7 @@ mod tests {
         };
         let html = render(ConsoleView::Console(Box::new(console)));
         assert!(!html.contains("Return to Setup and relaunch the world"));
+        assert!(!html.contains("/_circle/enter"));
     }
 
     #[test]

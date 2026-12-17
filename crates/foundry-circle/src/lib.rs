@@ -203,7 +203,10 @@ async fn revoke_sessions(subject: String) -> Result<Option<String>, ServerFnErro
     Ok(http::console_revoke(&subject).await)
 }
 
-#[cfg(any(all(feature = "web", target_arch = "wasm32"), test))]
+#[cfg(any(
+    all(feature = "web", target_arch = "wasm32"),
+    all(test, feature = "server")
+))]
 fn clear_web_base_path_server_url() {
     // Dioxus 0.8's `launch()` sets the fullstack server URL to `"/<base_path>"`
     // (`"/api"`), which makes `ClientRequest::fetch_inner` panic on

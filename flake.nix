@@ -3,32 +3,46 @@
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
-    rs-harbor = {
-      url = "git+https://github.com/caniko/harbor-rs.git?ref=trunk&rev=fbb4f0c146cb70d1f4c7baf1837b2dd6f84c2c2d";
+    flake-parts = {
+      url = "github:hercules-ci/flake-parts";
+      inputs.nixpkgs-lib.follows = "nixpkgs";
+    };
+    harbor-rs = {
+      url = "github:caniko/harbor-rs/a65fc1b30ae9cd9bce0eab45d9fcb1f0c4cc2d2a";
       inputs.nixpkgs.follows = "nixpkgs";
+      inputs.flake-parts.follows = "flake-parts";
       inputs.rust-overlay.follows = "rust-overlay";
     };
-    rust-overlay.url = "github:oxalica/rust-overlay";
-    crane.follows = "rs-harbor/crane";
-    flake-utils.url = "github:numtide/flake-utils";
-    treefmt-nix.url = "github:numtide/treefmt-nix";
-    git-hooks.url = "github:cachix/git-hooks.nix";
+    harbor-rs-bundle = {
+      url = "github:caniko/harbor-rs/a65fc1b30ae9cd9bce0eab45d9fcb1f0c4cc2d2a?dir=bundle";
+      inputs.nixpkgs.follows = "nixpkgs";
+      inputs.harbor-rs.follows = "harbor-rs";
+    };
+    rust-overlay = {
+      url = "github:oxalica/rust-overlay";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+    crane.follows = "harbor-rs/crane";
 
     # Consumed by the service-stack module in a later phase. Keeping these as
     # first-class inputs makes the provenance and package boundaries explicit.
-    nix-foundryvtt.url = "github:nix-foundryvtt/nix-foundryvtt";
-    nix-provenance.url = "git+ssh://git@github.com/caniko/nix-provenance.git";
+    nix-foundryvtt = {
+      url = "github:nix-foundryvtt/nix-foundryvtt";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+    nix-provenance = {
+      url = "github:caniko/nix-provenance";
+      inputs.nixpkgs.follows = "nixpkgs";
+      inputs.harbor-rs.follows = "harbor-rs";
+      inputs.plinth.follows = "plinth";
+    };
 
     # Static landing page generator for vtt.tartanoglu.com. plinth rev-pins
-    # its own nixpkgs and asserts the dioxus-cli version against it; only the
-    # shared harbor-rs subtree follows this flake (the bekiper pin and follows).
+    # its own nixpkgs and asserts the dioxus-cli version against it.
     plinth = {
-      url = "git+https://github.com/caniko/plinth.git?rev=ea54dc573ee8775fc558d3b5546670c8996bc20b";
-      inputs.nix-pklx.inputs.harbor-rs.follows = "rs-harbor";
-      inputs.nix-pklx.inputs.plinth.follows = "plinth";
-      inputs.nix-pklx.inputs.plinth.inputs.rs-harbor.follows = "rs-harbor";
-      inputs.nix-pklx.inputs.plinth.inputs.nix-cache-pin.inputs.rs-harbor.follows = "rs-harbor";
-      inputs.nix-pklx.inputs.plinth.inputs.nix-pklx.inputs.rs-harbor.follows = "rs-harbor";
+      url = "github:caniko/plinth/7ee19cff0f32637071b8b0e5badb8099ee8511fc";
+      inputs.flake-parts.follows = "flake-parts";
+      inputs.harbor-rs.follows = "harbor-rs";
     };
 
     # Blackbox dark web palette for the landing page; the lobby console reads
@@ -36,23 +50,27 @@
     nix-theme-broker = {
       url = "github:caniko/nix-theme-broker/0d3314be687d40f978d315d72293909b929e212d";
       inputs.nixpkgs.follows = "nixpkgs";
+      inputs.flake-parts.follows = "flake-parts";
     };
   };
 
-  outputs = {
+  outputs = inputs @ {
     self,
     nixpkgs,
-    rs-harbor,
+    flake-parts,
+    harbor-rs,
+    harbor-rs-bundle,
     rust-overlay,
-    flake-utils,
-    treefmt-nix,
-    git-hooks,
     nix-foundryvtt,
     plinth,
     nix-theme-broker,
     ...
-  }:
-    (flake-utils.lib.eachDefaultSystem (system: let
+  }: let
+    rs-harbor = harbor-rs;
+    mkSystem = {
+      system,
+      extraInputs ? {},
+    }: let
       pkgs = import nixpkgs {
         inherit system;
         overlays = [(import rust-overlay)];
@@ -180,7 +198,7 @@
       portableRelease =
         if system == "x86_64-linux"
         then
-          rs-harbor.lib.mkPortableBinaryRelease {
+          harbor-rs-bundle.lib.mkPortableBinaryRelease {
             inherit pkgs;
             pname = "foundry-circle";
             version = foundryVersion;
@@ -376,7 +394,7 @@
         publicSubdir = "share/foundry-circle/public";
         wrapServer = false;
       });
-      treefmtEval = treefmt-nix.lib.evalModule pkgs (import ./nix/treefmt.nix);
+      treefmtEval = extraInputs.treefmt-nix.lib.evalModule pkgs (import ./nix/treefmt.nix);
       # Public landing page at the deployment root; the broker owns every
       # route under /api on the same host. plinth and the theme broker do not
       # ship x86_64-darwin outputs, so that system gets no site attribute.
@@ -394,7 +412,7 @@
             brokerCss = nix-theme-broker.packages.${system}.web-theme-blackbox-honey;
           }
         else null;
-      preCommit = git-hooks.lib.${system}.run {
+      preCommit = extraInputs.git-hooks.lib.${system}.run {
         src = ./.;
         hooks = import ./nix/pre-commit.nix {
           inherit pkgs;
@@ -476,9 +494,9 @@
 
       apps =
         {
-          default = flake-utils.lib.mkApp {
-            drv = dioxusPackage;
-            exePath = "/bin/foundry-circle";
+          default = {
+            type = "app";
+            program = "${dioxusPackage}/bin/foundry-circle";
           };
         }
         // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
@@ -614,47 +632,78 @@
         # crate documentation gate.
         docs = devShell;
       };
-    }))
-    // {
-      lib.mkFoundryPackage = {pkgs, ...} @ args:
-        import ./nix/package.nix {
-          inherit (nixpkgs) lib;
-          inherit pkgs;
-        } (builtins.removeAttrs args ["pkgs"]);
-      nixosModules.default = import ./nix/module.nix;
-      # Composition surface for a consumer that wants the upstream native
-      # Foundry service plus the companion broker. Canix supplies the concrete
-      # package, host policy, credentials, and route values.
-      nixosModules.foundry-stack = {
-        _module.args.nixFoundryvtt = nix-foundryvtt;
-        imports = [
-          nix-foundryvtt.nixosModules.foundryvtt
-          (import ./nix/addons.nix)
-          (import ./nix/acquisition.nix)
-          (import ./nix/module.nix)
-          (
-            {
-              lib,
-              config,
-              ...
-            }: {
-              # Foundry serves the uploaded assets itself, so the broker's
-              # directory appears read-only at the data-relative prefix it
-              # reports to clients (`services.foundryvtt.dataDir`/Data/<prefix>).
-              config = lib.mkIf config.services.foundry-circle.assets.enable {
-                systemd.services.foundryvtt.serviceConfig.BindReadOnlyPaths = [
-                  "${config.services.foundry-circle.assets.directory}:${config.services.foundryvtt.dataDir}/Data/${config.services.foundry-circle.assets.prefix}"
-                ];
-                # `Data` is created explicitly: otherwise tmpfiles would make it
-                # root-owned on a fresh dataDir and Foundry could not write there.
-                systemd.tmpfiles.rules = [
-                  "d ${config.services.foundryvtt.dataDir}/Data - foundryvtt foundryvtt"
-                  "d ${config.services.foundryvtt.dataDir}/Data/${config.services.foundry-circle.assets.prefix} 0755 foundryvtt foundryvtt"
-                ];
-              };
-            }
-          )
-        ];
+    };
+  in
+    flake-parts.lib.mkFlake {inherit inputs;} {
+      imports = [flake-parts.flakeModules.partitions];
+      systems = ["x86_64-linux" "aarch64-linux" "aarch64-darwin"];
+
+      perSystem = {system, ...}: let
+        s = mkSystem {inherit system;};
+      in {
+        inherit (s) packages apps;
+      };
+
+      partitions.dev = {
+        extraInputsFlake = ./dev;
+        module = {inputs, ...}: {
+          perSystem = {system, ...}: let
+            s = mkSystem {
+              inherit system;
+              extraInputs = inputs;
+            };
+          in {
+            inherit (s) formatter checks devShells;
+          };
+        };
+      };
+      partitionedAttrs = {
+        formatter = "dev";
+        checks = "dev";
+        devShells = "dev";
+      };
+
+      flake = {
+        lib.mkFoundryPackage = {pkgs, ...} @ args:
+          import ./nix/package.nix {
+            inherit (nixpkgs) lib;
+            inherit pkgs;
+          } (builtins.removeAttrs args ["pkgs"]);
+        nixosModules.default = import ./nix/module.nix;
+        # Composition surface for a consumer that wants the upstream native
+        # Foundry service plus the companion broker. Canix supplies the concrete
+        # package, host policy, credentials, and route values.
+        nixosModules.foundry-stack = {
+          _module.args.nixFoundryvtt = nix-foundryvtt;
+          imports = [
+            nix-foundryvtt.nixosModules.foundryvtt
+            (import ./nix/addons.nix)
+            (import ./nix/acquisition.nix)
+            (import ./nix/module.nix)
+            (
+              {
+                lib,
+                config,
+                ...
+              }: {
+                # Foundry serves the uploaded assets itself, so the broker's
+                # directory appears read-only at the data-relative prefix it
+                # reports to clients (`services.foundryvtt.dataDir`/Data/<prefix>).
+                config = lib.mkIf config.services.foundry-circle.assets.enable {
+                  systemd.services.foundryvtt.serviceConfig.BindReadOnlyPaths = [
+                    "${config.services.foundry-circle.assets.directory}:${config.services.foundryvtt.dataDir}/Data/${config.services.foundry-circle.assets.prefix}"
+                  ];
+                  # `Data` is created explicitly: otherwise tmpfiles would make it
+                  # root-owned on a fresh dataDir and Foundry could not write there.
+                  systemd.tmpfiles.rules = [
+                    "d ${config.services.foundryvtt.dataDir}/Data - foundryvtt foundryvtt"
+                    "d ${config.services.foundryvtt.dataDir}/Data/${config.services.foundry-circle.assets.prefix} 0755 foundryvtt foundryvtt"
+                  ];
+                };
+              }
+            )
+          ];
+        };
       };
     };
 }

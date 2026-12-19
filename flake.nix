@@ -8,13 +8,13 @@
       inputs.nixpkgs-lib.follows = "nixpkgs";
     };
     harbor-rs = {
-      url = "github:caniko/harbor-rs/a65fc1b30ae9cd9bce0eab45d9fcb1f0c4cc2d2a";
+      url = "github:caniko/harbor-rs/d43ae828e6c33744f744b1d84df8e632c6cee4a9";
       inputs.nixpkgs.follows = "nixpkgs";
       inputs.flake-parts.follows = "flake-parts";
       inputs.rust-overlay.follows = "rust-overlay";
     };
     harbor-rs-bundle = {
-      url = "github:caniko/harbor-rs/a65fc1b30ae9cd9bce0eab45d9fcb1f0c4cc2d2a?dir=bundle";
+      url = "github:caniko/harbor-rs/d43ae828e6c33744f744b1d84df8e632c6cee4a9?dir=bundle";
       inputs.nixpkgs.follows = "nixpkgs";
       inputs.harbor-rs.follows = "harbor-rs";
     };
@@ -40,7 +40,7 @@
     # Static landing page generator for vtt.tartanoglu.com. plinth rev-pins
     # its own nixpkgs and asserts the dioxus-cli version against it.
     plinth = {
-      url = "github:caniko/plinth/7ee19cff0f32637071b8b0e5badb8099ee8511fc";
+      url = "github:caniko/plinth/189572e2740296244ac5ebd2f6a6d3ed0c767cf0";
       inputs.flake-parts.follows = "flake-parts";
       inputs.harbor-rs.follows = "harbor-rs";
     };
@@ -48,7 +48,7 @@
     # Blackbox dark web palette for the landing page; the lobby console reads
     # the same palette from the theme-broker crate.
     nix-theme-broker = {
-      url = "github:caniko/nix-theme-broker/0d3314be687d40f978d315d72293909b929e212d";
+      url = "github:caniko/nix-theme-broker/ce338f8e43e8deb30358ca4a17199c35cfea9339";
       inputs.nixpkgs.follows = "nixpkgs";
       inputs.flake-parts.follows = "flake-parts";
     };

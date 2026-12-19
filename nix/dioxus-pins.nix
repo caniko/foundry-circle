@@ -32,7 +32,7 @@
       pkgs.cacert
       pkgs.makeWrapper
     ];
-    buildInputs = [pkgs.openssl];
+    buildInputs = [pkgs.openssl pkgs.aws-lc pkgs.zstd pkgs.libgit2 pkgs.zlib pkgs.sqlite];
     # Upstream's tests need the wasm-bindgen monorepo and network access.
     doCheck = false;
     postFixup = ''

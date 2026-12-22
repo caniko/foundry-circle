@@ -155,6 +155,12 @@
           nativeBuildInputs = desktopNativeBuildInputs;
           buildInputs = desktopBuildInputs;
         }));
+      # The public PIXI bundle matches Foundry 14.367 byte for byte. Never
+      # bring the licensed Foundry package into the test or release closure.
+      pixi = pkgs.fetchurl {
+        url = "https://cdn.jsdelivr.net/npm/pixi.js@7.4.3/dist/pixi.min.js";
+        hash = "sha256-cSo+GUOwYqkH2GxbtWtnx7MqPwOzZUdosAtwFtMKJMY=";
+      };
       cargoPackage = cacheRust (toolchain.craneLib.buildPackage (commonArgs
         // {
           inherit cargoArtifacts;
@@ -166,6 +172,17 @@
           nativeCheckInputs = [pkgs.nodejs pkgs.postgresql];
           preCheck = ''
             export SSL_CERT_FILE="${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt"
+          '';
+          postCheck = pkgs.lib.optionalString pkgs.stdenv.hostPlatform.isLinux ''
+            export FOUNDRY_CHROMIUM="${pkgs.chromium}/bin/chromium"
+            export FOUNDRY_TEST_PIXI="${pixi}"
+            # Chromium needs a font to render its built-in HTTP error pages
+            # even in headless mode. The build sandbox has no system fonts.
+            export FONTCONFIG_FILE="${pkgs.makeFontsConf {fontDirectories = [pkgs.dejavu_fonts];}}"
+            export HOME="$TMPDIR/chromium-home"
+            mkdir -p "$HOME"
+            cargo test --release --locked --workspace --all-features --exclude foundry-circle-desktop \
+              --lib driver::live::headless:: -- --ignored --test-threads=1
           '';
         }));
       fetchPackage = cacheRust (toolchain.craneLib.buildPackage (commonArgs

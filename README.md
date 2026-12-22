@@ -13,9 +13,20 @@ state; Foundry remains authoritative for world documents.
 The broker provides health and discovery endpoints, a typed driver interface,
 OIDC login, PostgreSQL-backed sessions and a capability registry.
 `/api/v1/readyz` returns `200` when PostgreSQL is ready or `503` otherwise.
-It reports the world lifecycle separately; live driver world operations return
-`world_not_ready` until the world is ready (idempotent command replay can still
-return a cached `200`).
+It reports the world lifecycle separately. If the driver fails, `driverReady`
+is `false` and `lastDriverError` describes the failure without page content or
+credentials. Live driver operations return `world_not_ready` until the world
+is ready (idempotent command replay can still return a cached `200`).
+
+The Linux package check runs the browser tests against Chromium and the public
+PIXI 7.4.3 bundle used by Foundry 14.367. They exercise the startup sequence on
+loopback, without a licensed world. To run them separately:
+
+```sh
+FOUNDRY_CHROMIUM="$(command -v chromium)" \
+FOUNDRY_TEST_PIXI="<pixi.js 7.4.3>/dist/pixi.min.js" \
+cargo test -p foundry-circle --lib driver::live::headless:: -- --ignored --test-threads=1
+```
 
 Admins and the GM who holds the active session lease can read `actors`, `scenes`,
 `messages`, `playlists` and `tables` via `GET /api/v1/world/documents/{collection}`

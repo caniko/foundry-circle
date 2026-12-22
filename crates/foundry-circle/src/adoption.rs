@@ -372,8 +372,15 @@ async fn adopt_with_page(
 
     if let Err(error) = page.goto_game(config, bootstrap).await {
         tracing::warn!(%error, "adoption could not open the game as the bootstrap GM");
-        record(pool, open, "adoption.game", "failed", json!({})).await;
-        return Err(error.into());
+        record(
+            pool,
+            open,
+            "adoption.game",
+            "failed",
+            json!({"driverError": error.to_string()}),
+        )
+        .await;
+        return Err(AdoptionError::Driver);
     }
     record(pool, open, "adoption.game", "ok", json!({})).await;
 
@@ -466,8 +473,15 @@ async fn adopt_with_page(
 
     if let Err(error) = page.goto_game(config, &api_cookie).await {
         tracing::warn!(%error, "adoption could not switch to the API session");
-        record(pool, open, "adoption.api_game", "failed", json!({})).await;
-        return Err(error.into());
+        record(
+            pool,
+            open,
+            "adoption.api_game",
+            "failed",
+            json!({"driverError": error.to_string()}),
+        )
+        .await;
+        return Err(AdoptionError::Driver);
     }
     record(pool, open, "adoption.api_game", "ok", json!({})).await;
 

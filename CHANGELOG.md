@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.2] - 2026-12-22
+
+- Fix headless world entry and new-world adoption on Chromium 159. Foundry
+  now starts without a canvas and uses software WebGL for its asset checks.
+- Keep the API session when the game stalls or a client script fails. The
+  readiness endpoint reports the driver error separately from database health.
+
 ## [0.2.1] - 2026-12-17
 
 - Clear Dioxus 0.8's `base_path` fullstack server URL before server function calls so console buttons dispatch cleanly under `/api/*` without panicking or double-prefixing.

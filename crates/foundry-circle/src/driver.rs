@@ -25,6 +25,9 @@ pub struct WorldSnapshot {
     pub system_id: Option<String>,
     pub system_version: Option<String>,
     pub is_gm: bool,
+    /// Only driver-defined diagnostics, never page text or credentials.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_driver_error: Option<String>,
 }
 
 impl WorldSnapshot {
@@ -37,6 +40,7 @@ impl WorldSnapshot {
             system_id: None,
             system_version: None,
             is_gm: false,
+            last_driver_error: None,
         }
     }
 }
@@ -701,7 +705,12 @@ mod live {
     use axum::http::{HeaderMap, header};
     use chromiumoxide::{
         browser::{Browser, BrowserConfig},
-        cdp::browser_protocol::network::CookieParam,
+        cdp::{
+            browser_protocol::network::{CookieParam, EventResponseReceived, ResourceType},
+            js_protocol::runtime::{
+                ConsoleApiCalledType, EventConsoleApiCalled, EventExceptionThrown,
+            },
+        },
         page::Page,
     };
     use futures_util::StreamExt;
@@ -715,7 +724,7 @@ mod live {
             Arc, RwLock,
             atomic::{AtomicU64, Ordering},
         },
-        time::{Duration, Instant},
+        time::Duration,
     };
     use tokio::{
         sync::{Mutex, Notify, mpsc, oneshot},
@@ -729,7 +738,14 @@ mod live {
     const SESSION_TIMEOUT: Duration = Duration::from_secs(60);
     const OPERATION_TIMEOUT: Duration = Duration::from_secs(10);
     const NAVIGATION_TIMEOUT: Duration = Duration::from_secs(90);
-    const CHROMIUM_ARGS: [&str; 1] = ["disable-gpu"];
+    // Foundry 14 initializes PIXI.Assets before creating Game, even with noCanvas.
+    // PrivateDevices hides the GPU and Chromium 159 no longer falls back implicitly.
+    const CHROMIUM_ARGS: [&str; 4] = [
+        "disable-gpu",
+        "use-gl=angle",
+        "use-angle=swiftshader-webgl",
+        "enable-unsafe-swiftshader",
+    ];
 
     /// Incremented whenever a new browser session first becomes ready.
     static EPOCH: AtomicU64 = AtomicU64::new(0);
@@ -784,13 +800,17 @@ mod live {
     }
 
     #[derive(Debug, PartialEq, Eq, thiserror::Error)]
-    enum Failure {
+    pub(crate) enum Failure {
         #[error("world is stopped")]
         WorldStopped,
         #[error("browser session failed")]
         Browser,
         #[error("world authentication failed")]
         Authentication,
+        #[error("world readiness timed out")]
+        ReadinessTimeout,
+        #[error("world readiness failed: {0}")]
+        Readiness(&'static str),
         #[error("world contract mismatch")]
         Contract,
     }
@@ -803,8 +823,7 @@ mod live {
         system_id: Option<String>,
         system_version: Option<String>,
         is_gm: bool,
-        /// The page has a `game.user`: Foundry accepted the cookie.
-        authenticated: bool,
+        auth_rejected: bool,
         no_canvas: bool,
         no_world: bool,
     }
@@ -829,7 +848,7 @@ mod live {
 
     type OpSender = mpsc::Sender<(Request, oneshot::Sender<Result<Value, WorldError>>)>;
 
-    #[derive(Clone)]
+    #[derive(Clone, PartialEq, Eq)]
     struct DriverSession {
         world: String,
         cookie: String,
@@ -843,13 +862,17 @@ mod live {
     }
 
     impl LiveFoundryDriver {
-        pub fn start(config: DriverConfig) -> Arc<Self> {
-            let driver = Arc::new(Self {
+        fn new() -> Self {
+            Self {
                 snapshot: Arc::new(RwLock::new(WorldSnapshot::starting())),
                 ops: Mutex::new(None),
                 session: Mutex::new(None),
                 wake: Notify::new(),
-            });
+            }
+        }
+
+        pub fn start(config: DriverConfig) -> Arc<Self> {
+            let driver = Arc::new(Self::new());
             let task_driver = Arc::clone(&driver);
             tokio::spawn(async move { supervise(task_driver, config).await });
             driver
@@ -885,6 +908,23 @@ mod live {
 
         fn set_snapshot(&self, snapshot: WorldSnapshot) {
             *self.snapshot.write().expect("Foundry driver lock poisoned") = snapshot;
+        }
+
+        async fn session_failed(&self, handoff: &DriverSession, error: Failure) {
+            let mut session = self.session.lock().await;
+            // An old browser must not invalidate a newer hand-off.
+            if session.as_ref() != Some(handoff) {
+                return;
+            }
+            if error == Failure::Authentication {
+                *session = None;
+            }
+            tracing::warn!(world = %handoff.world, driver_ready = false, %error, "Foundry browser session ended");
+            self.set_snapshot(WorldSnapshot {
+                state: WorldState::Error,
+                last_driver_error: Some(error.to_string()),
+                ..WorldSnapshot::starting()
+            });
         }
 
         async fn set_ops(&self, ops: Option<OpSender>) {
@@ -971,7 +1011,11 @@ mod live {
                 sleep(Duration::from_secs(15)).await;
                 continue;
             }
-            driver.set_snapshot(WorldSnapshot::starting());
+            // Keep the last diagnosis visible during retries, until the
+            // browser recovers or the world stops.
+            if driver.world_state() != WorldState::Error {
+                driver.set_snapshot(WorldSnapshot::starting());
+            }
             match run_session(&driver, &config, &session).await {
                 Err(Failure::WorldStopped) => {
                     driver.set_snapshot(WorldSnapshot {
@@ -980,26 +1024,7 @@ mod live {
                     });
                     backoff = 15;
                 }
-                Err(Failure::Authentication) => {
-                    tracing::warn!(
-                        "Foundry no longer accepts the driver's cookie; a fresh API session is needed"
-                    );
-                    driver.set_snapshot(WorldSnapshot {
-                        state: WorldState::Error,
-                        ..WorldSnapshot::starting()
-                    });
-                    // Drop the dead hand-off so the reconciler reacquires a
-                    // fresh API cookie; keeping it would retry an expired
-                    // cookie until the world is relaunched.
-                    driver.clear_session().await;
-                }
-                Err(error) => {
-                    tracing::warn!(%error, "Foundry browser session ended");
-                    driver.set_snapshot(WorldSnapshot {
-                        state: WorldState::Error,
-                        ..WorldSnapshot::starting()
-                    });
-                }
+                Err(error) => driver.session_failed(&session, error).await,
                 Ok(()) => backoff = 5,
             }
             sleep(Duration::from_secs(backoff)).await;
@@ -1054,38 +1079,37 @@ mod live {
         browser: &Browser,
         world: &str,
     ) -> Result<(), Failure> {
+        let page = new_page(browser, config).await?;
+        let state = open_game(&page, config).await?;
+        let mut snapshot = validate_state(&state, config)?;
+        let epoch = EPOCH.fetch_add(1, Ordering::Relaxed) + 1;
+        snapshot.epoch = epoch;
+        driver.set_snapshot(snapshot);
+        let (sender, receiver) = mpsc::channel(16);
+        driver.set_ops(Some(sender)).await;
+        let result = serve(driver, config, &page, receiver, epoch, world).await;
+        driver.set_ops(None).await;
+        result
+    }
+
+    async fn new_page(browser: &Browser, config: &DriverConfig) -> Result<Page, Failure> {
         let page = browser
-            .new_page(format!("{}/game", config.base_url))
+            .new_page("about:blank")
             .await
             .map_err(|_| Failure::Browser)?;
-
-        let deadline = Instant::now() + SESSION_TIMEOUT;
-        let mut reloaded_for_no_canvas = false;
-        while Instant::now() < deadline {
-            let state = evaluate::<GameState>(&page, GAME_STATE).await?;
-            if state.no_world {
-                return Err(Failure::WorldStopped);
-            }
-            if state.ready {
-                let mut snapshot = validate_state(&state, config)?;
-                if !state.no_canvas && !reloaded_for_no_canvas {
-                    evaluate::<bool>(&page, SET_NO_CANVAS).await?;
-                    page.reload().await.map_err(|_| Failure::Browser)?;
-                    reloaded_for_no_canvas = true;
-                    continue;
-                }
-                let epoch = EPOCH.fetch_add(1, Ordering::Relaxed) + 1;
-                snapshot.epoch = epoch;
-                driver.set_snapshot(snapshot);
-                let (sender, receiver) = mpsc::channel(16);
-                driver.set_ops(Some(sender)).await;
-                let result = serve(driver, config, &page, receiver, epoch, world).await;
-                driver.set_ops(None).await;
-                return result;
-            }
-            sleep(POLL_INTERVAL).await;
-        }
-        Err(Failure::Authentication)
+        let origin = reqwest::Url::parse(&config.base_url)
+            .map_err(|_| Failure::Contract)?
+            .origin()
+            .ascii_serialization();
+        // CDP Page.addScriptToEvaluateOnNewDocument runs before the first script
+        // on /join, /game, every cookie switch and subsequent module reloads.
+        page.evaluate_on_new_document(format!(
+            "if (window === top && location.origin === {}) localStorage.setItem('core.noCanvas', 'true');",
+            json!(origin)
+        ))
+        .await
+        .map_err(|_| Failure::Browser)?;
+        Ok(page)
     }
 
     async fn launch(config: &DriverConfig) -> Result<(Browser, JoinHandle<()>, PathBuf), Failure> {
@@ -1107,9 +1131,21 @@ mod live {
     }
 
     async fn close_browser(mut browser: Browser, handler: JoinHandle<()>, profile: PathBuf) {
-        let _ = browser.close().await;
+        // CDP acknowledges close before Chromium finishes writing its profile.
+        let shutdown = async {
+            let _ = browser.close().await;
+            browser.wait().await
+        };
+        if !matches!(
+            tokio::time::timeout(OPERATION_TIMEOUT, shutdown).await,
+            Ok(Ok(_))
+        ) {
+            let _ = browser.kill().await;
+        }
         handler.abort();
-        let _ = std::fs::remove_dir_all(profile);
+        if let Err(error) = std::fs::remove_dir_all(profile) {
+            tracing::warn!(%error, "could not remove Chromium profile");
+        }
     }
 
     /// Set Foundry's `session` cookie for the base URL's origin.
@@ -1144,10 +1180,13 @@ mod live {
                 install_cookie(&browser, &config.base_url, cookie)
                     .await
                     .map_err(|_| WorldError::Browser)?;
-                browser
-                    .new_page(format!("{}/join", config.base_url))
+                let page = new_page(&browser, config)
                     .await
-                    .map_err(|_| WorldError::Browser)
+                    .map_err(|_| WorldError::Browser)?;
+                page.goto(format!("{}/join", config.base_url))
+                    .await
+                    .map_err(|_| WorldError::Browser)?;
+                Ok(page)
             };
             let opened = match tokio::time::timeout(NAVIGATION_TIMEOUT, opened).await {
                 Ok(opened) => opened,
@@ -1172,21 +1211,14 @@ mod live {
             &self,
             config: &DriverConfig,
             cookie: &str,
-        ) -> Result<(), WorldError> {
+        ) -> Result<(), Failure> {
             let open = async {
-                install_cookie(&self.browser, &config.base_url, cookie)
-                    .await
-                    .map_err(|_| WorldError::Browser)?;
-                self.page
-                    .goto(format!("{}/game", config.base_url))
-                    .await
-                    .map_err(|_| WorldError::Browser)?;
-                wait_for_game(&self.page).await
+                install_cookie(&self.browser, &config.base_url, cookie).await?;
+                open_game(&self.page, config).await.map(|_| ())
             };
-            match tokio::time::timeout(NAVIGATION_TIMEOUT, open).await {
-                Ok(open) => open,
-                Err(_) => Err(WorldError::Timeout),
-            }
+            tokio::time::timeout(NAVIGATION_TIMEOUT, open)
+                .await
+                .unwrap_or(Err(Failure::ReadinessTimeout))
         }
 
         pub(crate) async fn close(self) {
@@ -1194,17 +1226,107 @@ mod live {
         }
     }
 
-    pub(crate) async fn wait_for_game(page: &Page) -> Result<(), WorldError> {
-        let deadline = Instant::now() + SESSION_TIMEOUT;
-        while Instant::now() < deadline {
-            match evaluate::<GameState>(page, GAME_STATE).await {
-                Ok(state) if state.ready => return Ok(()),
-                Ok(state) if state.no_world => return Err(WorldError::NotReady),
-                _ => {}
+    impl Failure {
+        fn world_error(&self) -> WorldError {
+            match self {
+                Self::WorldStopped => WorldError::NotReady,
+                Self::ReadinessTimeout => WorldError::Timeout,
+                _ => WorldError::Browser,
             }
-            sleep(POLL_INTERVAL).await;
         }
-        Err(WorldError::Timeout)
+    }
+
+    async fn open_game(page: &Page, config: &DriverConfig) -> Result<GameState, Failure> {
+        wait_for_game(
+            page,
+            config,
+            page.goto(format!("{}/game", config.base_url)),
+            SESSION_TIMEOUT,
+        )
+        .await
+    }
+
+    async fn wait_for_game<'a>(
+        page: &'a Page,
+        config: &DriverConfig,
+        navigate: impl Future<Output = chromiumoxide::Result<&'a Page>>,
+        timeout: Duration,
+    ) -> Result<GameState, Failure> {
+        // Listen before navigation: PIXI can fail before goto resolves. Drop
+        // the streams on return so a running game never accumulates events.
+        let frame = page
+            .mainframe()
+            .await
+            .map_err(|_| Failure::Browser)?
+            .ok_or(Failure::Browser)?;
+        let mut responses = page
+            .event_listener::<EventResponseReceived>()
+            .await
+            .map_err(|_| Failure::Browser)?;
+        let mut exceptions = page
+            .event_listener::<EventExceptionThrown>()
+            .await
+            .map_err(|_| Failure::Browser)?;
+        let mut console = page
+            .event_listener::<EventConsoleApiCalled>()
+            .await
+            .map_err(|_| Failure::Browser)?;
+        let poll = async {
+            navigate.await.map_err(|_| Failure::Browser)?;
+            loop {
+                let state = game_state(page, config).await?;
+                check_location(&state)?;
+                if state.ready {
+                    if !state.no_canvas {
+                        return Err(Failure::Readiness("noCanvas disabled"));
+                    }
+                    return Ok(state);
+                }
+                sleep(POLL_INTERVAL).await;
+            }
+        };
+        tokio::pin!(poll);
+        let deadline = sleep(timeout);
+        tokio::pin!(deadline);
+        let mut failure = Failure::ReadinessTimeout;
+        loop {
+            // Drain startup errors queued during navigation before accepting
+            // ready. Add-ons can log errors and still finish booting. Never
+            // expose exception text, URLs or console arguments to the caller.
+            tokio::select! {
+                biased;
+                _ = &mut deadline => return Err(failure),
+                // Empty 401/403 responses cause ERR_HTTP_RESPONSE_CODE_FAILURE
+                // instead of committing a document. Only the main Foundry
+                // document can reject the session, not a frame or asset.
+                Some(event) = responses.next() => {
+                    if event.r#type == ResourceType::Document
+                        && event.frame_id.as_ref() == Some(&frame)
+                        && matches!(event.response.status, 401 | 403)
+                        && same_origin(&event.response.url, &config.base_url)
+                    {
+                        return Err(Failure::Authentication);
+                    }
+                }
+                Some(event) = exceptions.next() => {
+                    let details = &event.exception_details;
+                    tracing::warn!(line = details.line_number + 1, "uncaught Foundry startup exception");
+                    if details.exception.as_ref().and_then(|e| e.description.as_deref())
+                        .is_some_and(|text| text.contains("getExtension") && text.contains("pixi.min.js"))
+                    {
+                        return Err(Failure::Readiness("PIXI getExtension"));
+                    }
+                    failure = Failure::Readiness("uncaught exception");
+                }
+                Some(event) = console.next() => {
+                    if event.r#type == ConsoleApiCalledType::Error && failure == Failure::ReadinessTimeout {
+                        tracing::warn!("Foundry console error during game startup");
+                        failure = Failure::Readiness("console error");
+                    }
+                }
+                result = &mut poll => return result,
+            }
+        }
     }
 
     /// `POST /join {action: join}` with no cookie: Foundry creates a session
@@ -1430,7 +1552,7 @@ mod live {
                     if driver.session_world().await.as_deref() != Some(world) {
                         return Err(Failure::WorldStopped);
                     }
-                    let state = evaluate::<GameState>(page, GAME_STATE).await?;
+                    let state = game_state(page, config).await?;
                     health_check(&state)?;
                     let mut snapshot = validate_state(&state, config)?;
                     snapshot.epoch = epoch;
@@ -1441,10 +1563,20 @@ mod live {
                     if !should_execute(&reply) { continue; }
                     let enabling = matches!(request, Request::World(WorldOp::ModuleEnable));
                     let timeout = if enabling { NAVIGATION_TIMEOUT } else { OPERATION_TIMEOUT };
-                    let result = match tokio::time::timeout(timeout, evaluate_request(page, request)).await {
+                    let deadline = tokio::time::Instant::now() + timeout;
+                    let result = match tokio::time::timeout_at(deadline, evaluate_request(page, request)).await {
                         Ok(result) => result,
                         Err(_) => Err(WorldError::Timeout),
                     };
+                    if enabling && result.as_ref().is_ok_and(|ok| ok["enabled"] == true) {
+                        let reload = wait_for_game(page, config, page.reload(), SESSION_TIMEOUT);
+                        if let Err(error) = tokio::time::timeout_at(deadline, reload).await
+                            .unwrap_or(Err(Failure::ReadinessTimeout))
+                        {
+                            let _ = reply.send(Err(error.world_error()));
+                            return Err(error);
+                        }
+                    }
                     // A timed-out script may still be running in the page; drop
                     // the session so nothing else runs beside it.
                     let stop = abandoned(&result) || (enabling && matches!(result, Err(WorldError::Browser)));
@@ -1475,27 +1607,47 @@ mod live {
         matches!(result, Err(WorldError::Timeout))
     }
 
-    /// One health observation: a live GM page keeps serving, a page without a
-    /// user lost its cookie, and a ready page that is not a GM lost its role.
-    fn health_check(state: &GameState) -> Result<(), Failure> {
+    fn same_origin(url: &str, base_url: &str) -> bool {
+        match (reqwest::Url::parse(url), reqwest::Url::parse(base_url)) {
+            (Ok(url), Ok(base)) => url.origin() == base.origin(),
+            _ => false,
+        }
+    }
+
+    async fn game_state(page: &Page, config: &DriverConfig) -> Result<GameState, Failure> {
+        let state = evaluate::<GameState>(page, GAME_STATE).await?;
+        if state.auth_rejected {
+            let url = page.url().await.map_err(|_| Failure::Browser)?;
+            if !url.is_some_and(|url| same_origin(&url, &config.base_url)) {
+                return Err(Failure::Browser);
+            }
+        }
+        Ok(state)
+    }
+
+    fn check_location(state: &GameState) -> Result<(), Failure> {
         if state.no_world {
             return Err(Failure::WorldStopped);
         }
+        if state.auth_rejected {
+            return Err(Failure::Authentication);
+        }
+        Ok(())
+    }
+
+    fn health_check(state: &GameState) -> Result<(), Failure> {
+        check_location(state)?;
         if !state.ready {
-            return Err(if state.authenticated {
-                Failure::Browser
-            } else {
-                Failure::Authentication
-            });
+            return Err(Failure::Readiness("game no longer ready"));
         }
         Ok(())
     }
 
     fn validate_state(state: &GameState, config: &DriverConfig) -> Result<WorldSnapshot, Failure> {
-        // A ready page without GM rights means the cookie is no longer the API
-        // user's: ask for a fresh hand-off rather than retrying it forever.
+        // An authenticated player is not authorized to serve GM operations,
+        // but the session itself is still valid.
         if !state.is_gm {
-            return Err(Failure::Authentication);
+            return Err(Failure::Contract);
         }
         if state.foundry_version.as_deref() != Some(config.foundry_version.as_str())
             || !expected(config.system_id.as_ref(), state.system_id.as_ref())
@@ -1514,6 +1666,7 @@ mod live {
             system_id: state.system_id.clone(),
             system_version: state.system_version.clone(),
             is_gm: state.is_gm,
+            last_driver_error: None,
         })
     }
 
@@ -1549,7 +1702,6 @@ mod live {
     /// One fixed function per operation; the only caller data is a JSON literal
     /// produced by `serde_json::to_string`.
     async fn evaluate_op(page: &Page, op: WorldOp) -> Result<Value, WorldError> {
-        let enable = matches!(op, WorldOp::ModuleEnable);
         let (script, args) = match op {
             WorldOp::ModuleEnable => (MODULE_ENABLE, json!({})),
             WorldOp::ListDocuments {
@@ -1586,13 +1738,7 @@ mod live {
             .into_value()
             .map_err(|_| WorldError::Browser)?;
         match reply {
-            Reply::Ok { ok } => {
-                if enable && ok["enabled"] == true {
-                    page.reload().await.map_err(|_| WorldError::Browser)?;
-                    wait_for_game(page).await?;
-                }
-                Ok(ok)
-            }
+            Reply::Ok { ok } => Ok(ok),
             Reply::Error { error, message } => Err(reply_error(error, message)),
         }
     }
@@ -1865,32 +2011,69 @@ mod live {
     }"#;
 
     const GAME_STATE: &str = r#"() => {
-        const body = (document.body?.innerText || '').toLowerCase();
+        const ready = window.game?.ready === true;
+        const route = location.pathname.replace(/\/+$/, '').split('/').pop();
+        const rejected = route === 'join' || route === 'auth';
         return {
-            ready: !!window.game?.ready,
+            ready,
             world_id: window.game?.world?.id ?? null,
             foundry_version: window.game?.version ?? null,
             system_id: window.game?.system?.id ?? null,
             system_version: window.game?.system?.version ?? null,
             is_gm: !!window.game?.user?.isGM,
-            // A cookie Foundry no longer accepts leaves the page without a user,
-            // typically on `/join`.
-            authenticated: !!window.game?.user,
-            no_canvas: window.game?.settings?.get?.('core', 'noCanvas') === true,
-            no_world: body.includes('no active game session'),
+            auth_rejected: rejected,
+            // ClientSettings.get throws until Game.registerSettings runs.
+            no_canvas: ready && !rejected && route !== 'setup' &&
+                window.game.settings?.get?.('core', 'noCanvas') === true,
+            no_world: route === 'setup' || (!ready &&
+                (document.body?.innerText || '').toLowerCase().includes('no active game session')),
         };
     }"#;
 
-    const SET_NO_CANVAS: &str = r#"async function () {
-        if (!window.game?.settings?.set) return false;
-        await window.game.settings.set('core', 'noCanvas', true);
-        return true;
-    }"#;
+    #[cfg(test)]
+    mod headless;
 
     #[cfg(test)]
     mod tests {
         use super::*;
         use crate::{builder::Redirect, driver::CatalogPacks};
+
+        #[tokio::test]
+        async fn only_rejection_of_the_current_cookie_clears_the_handoff() {
+            let driver = LiveFoundryDriver::new();
+            let handoff = DriverSession {
+                world: "world".into(),
+                cookie: Uuid::new_v4().to_string(),
+            };
+            driver
+                .set_session(&handoff.world, handoff.cookie.clone())
+                .await;
+            for failure in [
+                Failure::ReadinessTimeout,
+                Failure::Readiness("uncaught exception"),
+                Failure::Browser,
+                Failure::Contract,
+            ] {
+                driver.session_failed(&handoff, failure).await;
+                assert!(driver.session.lock().await.as_ref() == Some(&handoff));
+                assert_eq!(driver.snapshot().state, WorldState::Error);
+            }
+            let replacement = DriverSession {
+                cookie: Uuid::new_v4().to_string(),
+                ..handoff.clone()
+            };
+            driver
+                .set_session(&replacement.world, replacement.cookie.clone())
+                .await;
+            driver
+                .session_failed(&handoff, Failure::Authentication)
+                .await;
+            assert!(driver.session.lock().await.as_ref() == Some(&replacement));
+            driver
+                .session_failed(&replacement, Failure::Authentication)
+                .await;
+            assert!(driver.session_world().await.is_none());
+        }
 
         /// `Page::evaluate` calls a script only when chromiumoxide 0.9's
         /// `is_likely_js_function` sees `function ` with a space
@@ -1914,7 +2097,7 @@ mod live {
                 ENSURE_USER,
                 SET_PASSWORD,
                 ROTATE_PASSWORDS,
-                SET_NO_CANVAS,
+                GAME_STATE,
             ] {
                 let head = script.trim_start();
                 let head = head.strip_prefix("async ").unwrap_or(head).trim_start();
@@ -1973,7 +2156,7 @@ mod live {
                 system_id: Some("daggerheart".into()),
                 system_version: Some("1.6.4".into()),
                 is_gm: false,
-                authenticated: true,
+                auth_rejected: false,
                 no_canvas: true,
                 no_world: false,
             };
@@ -1986,10 +2169,7 @@ mod live {
                 chromium: "/bin/chromium".into(),
                 profile_dir: "/tmp/foundry".into(),
             };
-            assert_eq!(
-                validate_state(&state, &config),
-                Err(Failure::Authentication)
-            );
+            assert_eq!(validate_state(&state, &config), Err(Failure::Contract));
             let gm = GameState {
                 is_gm: true,
                 system_id: Some("pf2e".into()),
@@ -2020,7 +2200,7 @@ mod live {
                 system_id: Some("daggerheart".into()),
                 system_version: Some("1.6.4".into()),
                 is_gm: true,
-                authenticated: true,
+                auth_rejected: false,
                 no_canvas: true,
                 no_world: false,
             };
@@ -2066,8 +2246,8 @@ mod live {
         }
 
         #[test]
-        fn a_page_without_a_session_is_an_authentication_failure() {
-            fn page(ready: bool, authenticated: bool, no_world: bool) -> GameState {
+        fn only_explicit_session_rejection_is_an_authentication_failure() {
+            fn page(ready: bool, auth_rejected: bool, no_world: bool) -> GameState {
                 GameState {
                     ready,
                     world_id: None,
@@ -2075,27 +2255,27 @@ mod live {
                     system_id: None,
                     system_version: None,
                     is_gm: false,
-                    authenticated,
+                    auth_rejected,
                     no_canvas: true,
                     no_world,
                 }
             }
             // Foundry sent the cookie to `/join`: the hand-off is dead.
             assert_eq!(
-                health_check(&page(false, false, false)),
+                health_check(&page(false, true, false)),
                 Err(Failure::Authentication)
             );
-            // Still loading with a user: a browser stall, not an auth loss.
+            // During a reload game.user may not exist yet.
             assert_eq!(
-                health_check(&page(false, true, false)),
-                Err(Failure::Browser)
+                health_check(&page(false, false, false)),
+                Err(Failure::Readiness("game no longer ready"))
             );
             assert_eq!(
                 health_check(&page(false, false, true)),
                 Err(Failure::WorldStopped)
             );
             // A ready page with a non-GM user never serves operations.
-            let player = page(true, true, false);
+            let player = page(true, false, false);
             assert_eq!(health_check(&player), Ok(()));
             let config = DriverConfig {
                 base_url: "https://vtt.example".into(),
@@ -2106,10 +2286,7 @@ mod live {
                 chromium: "/bin/chromium".into(),
                 profile_dir: "/tmp/foundry".into(),
             };
-            assert_eq!(
-                validate_state(&player, &config),
-                Err(Failure::Authentication)
-            );
+            assert_eq!(validate_state(&player, &config), Err(Failure::Contract));
         }
 
         #[test]

@@ -417,7 +417,7 @@ async fn healthz() -> impl IntoResponse {
 }
 
 async fn readyz(State(state): State<AppState>) -> impl IntoResponse {
-    let world_state = state.driver.world_state();
+    let snapshot = state.driver.snapshot();
     let database = state.database.is_ready().await;
     // Ready means the process can serve the console: the database is up. A
     // stopped or not-yet-launched world is reported in `state`, not as an outage.
@@ -429,10 +429,14 @@ async fn readyz(State(state): State<AppState>) -> impl IntoResponse {
         StatusCode::SERVICE_UNAVAILABLE
     };
     let mut body = serde_json::json!({
-        "state": world_state,
+        "state": snapshot.state,
         "database": database,
         "ready": ready,
     });
+    if let Some(error) = snapshot.last_driver_error {
+        body["driverReady"] = (snapshot.state == WorldState::Ready).into();
+        body["lastDriverError"] = error.into();
+    }
     if let Some(error) = database_error {
         body["databaseError"] = error.into();
     }
@@ -1581,6 +1585,13 @@ mod tests {
         assert_eq!(world_response(&state).status(), StatusCode::OK);
     }
 
+    struct SnapshotDriver(crate::driver::WorldSnapshot);
+    impl FoundryDriver for SnapshotDriver {
+        fn snapshot(&self) -> crate::driver::WorldSnapshot {
+            self.0.clone()
+        }
+    }
+
     #[tokio::test]
     async fn healthy_database_is_ready_without_a_launched_world() {
         let state = AppState {
@@ -1605,14 +1616,36 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn ready_world_response_matches_the_driver_snapshot() {
-        struct SnapshotDriver(crate::driver::WorldSnapshot);
-        impl FoundryDriver for SnapshotDriver {
-            fn snapshot(&self) -> crate::driver::WorldSnapshot {
-                self.0.clone()
-            }
-        }
+    async fn driver_failure_is_distinct_from_console_readiness() {
+        let state = AppState {
+            driver: Arc::new(SnapshotDriver(crate::driver::WorldSnapshot {
+                state: WorldState::Error,
+                last_driver_error: Some("world readiness timed out".into()),
+                ..crate::driver::WorldSnapshot::starting()
+            })),
+            ..AppState::unconfigured()
+        };
+        *state.database.pool.write().await = Some(
+            PgPoolOptions::new()
+                .connect_lazy("postgresql:///test")
+                .unwrap(),
+        );
+        let response = readyz(State(state)).await.into_response();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(response.into_body(), 1024)
+            .await
+            .unwrap();
+        assert_eq!(
+            serde_json::from_slice::<Value>(&body).unwrap(),
+            json!({
+                "state": "error", "database": true, "ready": true,
+                "driverReady": false, "lastDriverError": "world readiness timed out"
+            })
+        );
+    }
 
+    #[tokio::test]
+    async fn ready_world_response_matches_the_driver_snapshot() {
         let state = AppState {
             driver: Arc::new(SnapshotDriver(crate::driver::WorldSnapshot {
                 state: WorldState::Ready,
@@ -1622,6 +1655,7 @@ mod tests {
                 system_id: Some("daggerheart".into()),
                 system_version: Some("1.6.4".into()),
                 is_gm: true,
+                last_driver_error: None,
             })),
             ..AppState::unconfigured()
         };

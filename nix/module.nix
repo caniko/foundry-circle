@@ -268,6 +268,7 @@ in {
           Restart = "on-failure";
           RestartSec = "30s";
           NoNewPrivileges = true;
+          PrivateDevices = true;
           PrivateTmp = true;
           ProtectSystem = "strict";
           ProtectHome = true;

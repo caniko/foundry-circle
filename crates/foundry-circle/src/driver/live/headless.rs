@@ -38,7 +38,11 @@ async fn fixture() -> DriverConfig {
         .route("/console", get(|| async { Html("<script>console.error(document.cookie)</script>") }))
         .route("/stall", get(|| async { Html(r#"<iframe src="/denied"></iframe>
             <script>window.game = {user: {isGM: true}, settings: {get() {throw Error('not registered')}}}</script>"#) }))
-        .route("/rejected", get(|| async { Redirect::temporary("/join") }))
+        .route("/rejected", get(|| async {
+            // Exercise a redirect that takes longer than the old one-second test budget.
+            sleep(POLL_INTERVAL).await;
+            Redirect::temporary("/join")
+        }))
         .route("/auth", get(|| async { StatusCode::OK }))
         .route("/denied", get(|| async { StatusCode::UNAUTHORIZED }))
         .route("/forbidden", get(|| async { (StatusCode::FORBIDDEN, Html("Forbidden")) }))
@@ -139,11 +143,22 @@ async fn startup_faults_keep_the_handoff_but_rejections_do_not() {
         driver
             .set_session(&handoff.world, handoff.cookie.clone())
             .await;
-        let nav = page.page.goto(format!("{}/{route}", config.base_url));
-        let failure = wait_for_game(&page.page, &config, nav, Duration::from_secs(1))
+        // Only the deliberately unready pages must run to their deadline.
+        // Redirects and HTTP rejections need the full production navigation budget.
+        let timeout = match expected {
+            Failure::Readiness(_) | Failure::ReadinessTimeout => POLL_INTERVAL * 2,
+            _ => SESSION_TIMEOUT,
+        };
+        let url = format!("{}/{route}", config.base_url);
+        let nav = page.page.goto(&url);
+        let failure = wait_for_game(&page.page, &config, nav, timeout)
             .await
             .unwrap_err();
         assert_eq!(failure, expected, "{route}");
+        if failure == Failure::ReadinessTimeout {
+            // A navigation timeout before the stalled document loaded is not a pass.
+            assert_eq!(page.page.url().await.unwrap().as_ref(), Some(&url));
+        }
         if failure != Failure::WorldStopped {
             driver.session_failed(&handoff, failure).await;
             assert_eq!(

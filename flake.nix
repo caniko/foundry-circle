@@ -176,6 +176,9 @@
           postCheck = pkgs.lib.optionalString pkgs.stdenv.hostPlatform.isLinux ''
             export FOUNDRY_CHROMIUM="${pkgs.chromium}/bin/chromium"
             export FOUNDRY_TEST_PIXI="${pixi}"
+            # Chromium needs a font to render its built-in HTTP error pages
+            # even in headless mode. The build sandbox has no system fonts.
+            export FONTCONFIG_FILE="${pkgs.makeFontsConf {fontDirectories = [pkgs.dejavu_fonts];}}"
             export HOME="$TMPDIR/chromium-home"
             mkdir -p "$HOME"
             cargo test --release --locked --workspace --all-features --exclude foundry-circle-desktop \

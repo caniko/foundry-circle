@@ -36,10 +36,13 @@ async fn fixture() -> DriverConfig {
         .route("/game", get(|| async { Html(GAME) }))
         .route("/exception", get(|| async { Html("<script>throw Error(document.cookie)</script>") }))
         .route("/console", get(|| async { Html("<script>console.error(document.cookie)</script>") }))
-        .route("/stall", get(|| async { Html(r#"<iframe src="/denied"></iframe>
-            <script>window.game = {user: {isGM: true}, settings: {get() {throw Error('not registered')}}}</script>"#) }))
+        .route("/stall", get(|| async {
+            // Loading this document takes longer than its readiness budget.
+            sleep(POLL_INTERVAL).await;
+            Html(r#"<iframe src="/denied"></iframe>
+                <script>window.game = {user: {isGM: true}, settings: {get() {throw Error('not registered')}}}</script>"#)
+        }))
         .route("/rejected", get(|| async {
-            // Exercise a redirect that takes longer than the old one-second test budget.
             sleep(POLL_INTERVAL).await;
             Redirect::temporary("/join")
         }))
@@ -143,15 +146,10 @@ async fn startup_faults_keep_the_handoff_but_rejections_do_not() {
         driver
             .set_session(&handoff.world, handoff.cookie.clone())
             .await;
-        // Only the deliberately unready pages must run to their deadline.
-        // Redirects and HTTP rejections need the full production navigation budget.
-        let timeout = match expected {
-            Failure::Readiness(_) | Failure::ReadinessTimeout => POLL_INTERVAL * 2,
-            _ => SESSION_TIMEOUT,
-        };
+        let readiness_timeout = Duration::from_secs(1);
         let url = format!("{}/{route}", config.base_url);
         let nav = page.page.goto(&url);
-        let failure = wait_for_game(&page.page, &config, nav, timeout)
+        let failure = wait_for_game(&page.page, &config, nav, readiness_timeout)
             .await
             .unwrap_err();
         assert_eq!(failure, expected, "{route}");

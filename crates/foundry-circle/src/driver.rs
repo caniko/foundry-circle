@@ -1250,7 +1250,7 @@ mod live {
         page: &'a Page,
         config: &DriverConfig,
         navigate: impl Future<Output = chromiumoxide::Result<&'a Page>>,
-        timeout: Duration,
+        readiness_timeout: Duration,
     ) -> Result<GameState, Failure> {
         // Listen before navigation: PIXI can fail before goto resolves. Drop
         // the streams on return so a running game never accumulates events.
@@ -1272,7 +1272,6 @@ mod live {
             .await
             .map_err(|_| Failure::Browser)?;
         let poll = async {
-            navigate.await.map_err(|_| Failure::Browser)?;
             loop {
                 let state = game_state(page, config).await?;
                 check_location(&state)?;
@@ -1286,7 +1285,12 @@ mod live {
             }
         };
         tokio::pin!(poll);
-        let deadline = sleep(timeout);
+        // Keep listening during navigation, but only charge the game startup
+        // budget once Chromium has loaded the destination document.
+        tokio::pin!(navigate);
+        let mut navigating = true;
+        let deadline = sleep(NAVIGATION_TIMEOUT);
+        let hard_deadline = deadline.deadline();
         tokio::pin!(deadline);
         let mut failure = Failure::ReadinessTimeout;
         loop {
@@ -1324,7 +1328,13 @@ mod live {
                         failure = Failure::Readiness("console error");
                     }
                 }
-                result = &mut poll => return result,
+                result = &mut navigate, if navigating => {
+                    result.map_err(|_| Failure::Browser)?;
+                    navigating = false;
+                    let ready_by = tokio::time::Instant::now() + readiness_timeout;
+                    deadline.as_mut().reset(ready_by.min(hard_deadline));
+                }
+                result = &mut poll, if !navigating => return result,
             }
         }
     }

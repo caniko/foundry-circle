@@ -13,12 +13,20 @@ footer_note = "A private Foundry VTT table."
 broker_css = "broker-theme.css"
 
 [[nav]]
+label = "Docs"
+href = "/docs/"
+
+[[nav]]
 label = "Sign in"
 href = "/api/auth/login"
 
 [[nav]]
 label = "Lobby"
 href = "/api/console"
+
+[[footer_links]]
+label = "Documentation"
+href = "/docs/"
 
 [[footer_links]]
 label = "Source"

@@ -1,0 +1,15 @@
+[book]
+title = "Foundry Circle Documentation"
+authors = ["Can H. Tartanoglu"]
+language = "en"
+src = "src"
+
+[build]
+build-dir = "book"
+
+[output.html]
+site-url = "/docs/"
+default-theme = "coal"
+preferred-dark-theme = "coal"
+git-repository-url = "https://github.com/caniko/foundry-circle"
+edit-url-template = "https://github.com/caniko/foundry-circle/edit/trunk/docs/{path}"

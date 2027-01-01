@@ -10,6 +10,10 @@ Foundry Circle is a Rust/Axum broker for the active Foundry VTT world, with a
 Dioxus 0.8 operator console (tartan-ui). PostgreSQL stores only control-plane
 state; Foundry remains authoritative for world documents.
 
+User documentation is built with mdBook under `docs/` and served from
+`/docs/` on the platform site. Run `mdbook serve docs` from the development
+shell to preview it locally.
+
 The broker provides health and discovery endpoints, a typed driver interface,
 OIDC login, PostgreSQL-backed sessions and a capability registry.
 `/api/v1/readyz` returns `200` when PostgreSQL is ready or `503` otherwise.

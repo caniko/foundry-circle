@@ -37,6 +37,14 @@
       inputs.plinth.follows = "plinth";
     };
 
+    # Shared mdBook + plinth-project documentation plumbing (mkDocs,
+    # mkDocsSite): the same library other Harbor consumers use, so the docs
+    # build, site merge and CI/domain checks stay in one place.
+    harbor-projects = {
+      url = "github:caniko/harbor-projects/3c1a1f67e4e62e054f16b569a1c1b46d995378b7";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+
     # Static landing page generator for vtt.tartanoglu.com. plinth rev-pins
     # its own nixpkgs and asserts the dioxus-cli version against it.
     plinth = {
@@ -62,6 +70,7 @@
     harbor-rs-bundle,
     rust-overlay,
     nix-foundryvtt,
+    harbor-projects,
     plinth,
     nix-theme-broker,
     ...
@@ -412,19 +421,23 @@
         wrapServer = false;
       });
       treefmtEval = extraInputs.treefmt-nix.lib.evalModule pkgs (import ./nix/treefmt.nix);
-      # Public landing page at the deployment root; the broker owns every
-      # route under /api on the same host. plinth and the theme broker do not
-      # ship x86_64-darwin outputs, so that system gets no site attribute.
-      site =
+      # Public landing page and mdBook docs at the deployment root; the broker
+      # owns every route under /api on the same host. plinth and the theme
+      # broker do not ship x86_64-darwin outputs, so that system gets no docs
+      # or site attribute.
+      docsSite =
         if pkgs.lib.hasAttr system plinth.packages
         then
-          (import "${plinth}/nix/project-site.nix" {
+          harbor-projects.lib.mkDocsSite {
             inherit pkgs;
-            inherit (pkgs) lib;
-            plinthProject = plinth.packages.${system}.plinth-project;
-          }).mkProjectSite {
-            pname = "foundry-circle-site";
+            projectSiteLib = import "${plinth}/nix/project-site.nix" {
+              inherit pkgs;
+              inherit (pkgs) lib;
+              plinthProject = plinth.packages.${system}.plinth-project;
+            };
+            pname = "foundry-circle";
             domain = "vtt.tartanoglu.com";
+            src = ./docs;
             configPath = ./website/plinth-project.toml;
             brokerCss = nix-theme-broker.packages.${system}.web-theme-blackbox-honey;
           }
@@ -472,7 +485,7 @@
       devShell = toolchain.craneLib.devShell {
         checks = self.checks.${system};
         packages = with pkgs;
-          [cargo-deny cargo-nextest cargo-audit jq postgresql pre-commit rust-analyzer]
+          [cargo-deny cargo-nextest cargo-audit jq mdbook postgresql pre-commit rust-analyzer]
           ++ desktopNativeBuildInputs
           ++ preCommit.enabledPackages;
         # Building the workspace reaches the desktop crate, which needs the
@@ -504,9 +517,10 @@
         // pkgs.lib.optionalAttrs (releaseBundle != null) {
           release-bundle = releaseBundle;
         }
-        // pkgs.lib.optionalAttrs (site != null) {
-          inherit site;
-          website = site;
+        // pkgs.lib.optionalAttrs (docsSite != null) {
+          docs = docsSite.docs;
+          site = docsSite.site;
+          website = docsSite.site;
         };
 
       apps =
@@ -537,104 +551,108 @@
 
       formatter = treefmtEval.config.build.wrapper;
 
-      checks = {
-        default = cargoPackage;
-        packaged-console-assets =
-          pkgs.runCommand "packaged-console-assets" {
-            nativeBuildInputs = [pkgs.curl pkgs.nodejs];
-            SSL_CERT_FILE = "${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt";
-          } ''
-            node ${./nix/tests/packaged-console-assets.mjs} ${dioxusPackage}
-            touch "$out"
-          '';
-        # The packaged broker must embed every migration: an empty migrator
-        # still "succeeds" and leaves the database without tables.
-        packaged-migrations = pkgs.runCommand "packaged-migrations" {} ''
-          set -eu
-          for migration in ${./crates/foundry-circle/migrations}/*.sql; do
-            # sqlx embeds the SQL verbatim; its longest line is distinctive.
-            line=$(awk 'length > max { max = length; line = $0 } END { print line }' "$migration")
-            if ! grep -aqF -- "$line" ${dioxusPackage}/bin/foundry-circle; then
-              echo "packaged broker lacks migration $(basename "$migration")" >&2
-              exit 1
-            fi
-          done
-          touch "$out"
-        '';
-        # The public cache must never receive licensed Foundry VTT content.
-        published-closure-unlicensed =
-          pkgs.runCommand "published-closure-unlicensed" {
-            closure = pkgs.closureInfo {rootPaths = publishedPackages;};
-          } ''
+      checks =
+        {
+          default = cargoPackage;
+          packaged-console-assets =
+            pkgs.runCommand "packaged-console-assets" {
+              nativeBuildInputs = [pkgs.curl pkgs.nodejs];
+              SSL_CERT_FILE = "${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt";
+            } ''
+              node ${./nix/tests/packaged-console-assets.mjs} ${dioxusPackage}
+              touch "$out"
+            '';
+          # The packaged broker must embed every migration: an empty migrator
+          # still "succeeds" and leaves the database without tables.
+          packaged-migrations = pkgs.runCommand "packaged-migrations" {} ''
             set -eu
-            if grep -iE 'foundryvtt-[0-9]|foundryvtt.*\.zip|FoundryVTT-.*\.zip|-foundryvtt$' "$closure/store-paths"; then
-              echo 'published closure reaches licensed Foundry VTT content' >&2
-              exit 1
-            fi
-            touch "$out"
-          '';
-        formatting = treefmtEval.config.build.check self;
-        fmt = toolchain.craneLib.cargoFmt {
-          inherit src;
-          pname = "foundry-circle";
-        };
-        doctests = toolchain.craneLib.cargoTest (commonArgs
-          // {
-            inherit cargoArtifacts;
-            cargoTestExtraArgs = "--workspace --all-features --exclude foundry-circle-desktop --doc";
-            preBuild = ''
-              # The RSA advisory waiver is valid only while SQLx's MySQL
-              # backend is absent from every enabled target's compiled graph.
-              cargo tree --workspace --all-features --target all --locked \
-                --prefix none --edges normal,build,dev > compiled-dependencies.txt
-              if grep -Eq '^rsa v[0-9]' compiled-dependencies.txt; then
-                echo "RSA is now compiled: remove and re-review RUSTSEC-2023-0071 waiver" >&2
+            for migration in ${./crates/foundry-circle/migrations}/*.sql; do
+              # sqlx embeds the SQL verbatim; its longest line is distinctive.
+              line=$(awk 'length > max { max = length; line = $0 } END { print line }' "$migration")
+              if ! grep -aqF -- "$line" ${dioxusPackage}/bin/foundry-circle; then
+                echo "packaged broker lacks migration $(basename "$migration")" >&2
                 exit 1
               fi
+            done
+            touch "$out"
+          '';
+          # The docs book, its SUMMARY reachability, the /docs/ mount and the
+          # deployment domain contract are shared harbor-projects checks.
+          # The public cache must never receive licensed Foundry VTT content.
+          published-closure-unlicensed =
+            pkgs.runCommand "published-closure-unlicensed" {
+              closure = pkgs.closureInfo {rootPaths = publishedPackages;};
+            } ''
+              set -eu
+              if grep -iE 'foundryvtt-[0-9]|foundryvtt.*\.zip|FoundryVTT-.*\.zip|-foundryvtt$' "$closure/store-paths"; then
+                echo 'published closure reaches licensed Foundry VTT content' >&2
+                exit 1
+              fi
+              touch "$out"
             '';
-          });
-        clippy = cacheRust (toolchain.craneLib.cargoClippy (commonArgs
-          // {
-            inherit cargoArtifacts;
-            # The desktop crate embeds tartan-ui's stylesheet and the console
-            # pulls tartan-ui's `web` feature: in one resolve that pair is a
-            # `compile_error`, so the GUI is linted by `clippy-desktop`.
-            cargoClippyExtraArgs = "--workspace --all-targets --all-features --exclude foundry-circle-desktop -- --deny warnings";
-          }));
-        clippy-desktop = cacheRust (toolchain.craneLib.cargoClippy (commonArgs
-          // {
-            cargoArtifacts = desktopCargoArtifacts;
-            cargoClippyExtraArgs = "-p foundry-circle-desktop --all-targets -- --deny warnings";
-            nativeBuildInputs = desktopNativeBuildInputs;
-            buildInputs = desktopBuildInputs;
-          }));
-        foundry-package-fixture = packageFixture;
-        foundry-circle-module = foundryModule;
-        foundry-module = import ./nix/tests/module.nix {
-          inherit nixpkgs pkgs;
-        };
-        foundry-reconcile-vm = import ./nix/tests/reconcile.nix {
-          inherit pkgs;
-          foundryvttFetch = fetchPackage;
-        };
-        # Fail until the publishable crate carries the exact
-        # [package.metadata.binstall] block and every archive ships its bins.
-        # foundryvtt-fetch is the only crates.io crate and ships in the Linux
-        # archive only.
-        binstall-metadata = rs-harbor.lib.mkBinstallCheck {
-          inherit pkgs;
-          bundle = binstallBundle [linuxArchiveSpec];
-          cargoToml = ./crates/foundryvtt-fetch/Cargo.toml;
-        };
-        # The game-master tools ship on Linux, Windows and macOS; this check's
-        # binstall targets are the platform contract simit release verify
-        # proves from either release runner.
-        binstall-metadata-foundry-circle-upload = rs-harbor.lib.mkBinstallCheck {
-          inherit pkgs;
-          bundle = binstallBundle [linuxArchiveSpec windowsArchiveSpec darwinArchiveSpec];
-          cargoToml = ./crates/foundry-circle-upload/Cargo.toml;
-        };
-      };
+          formatting = treefmtEval.config.build.check self;
+          fmt = toolchain.craneLib.cargoFmt {
+            inherit src;
+            pname = "foundry-circle";
+          };
+          doctests = toolchain.craneLib.cargoTest (commonArgs
+            // {
+              inherit cargoArtifacts;
+              cargoTestExtraArgs = "--workspace --all-features --exclude foundry-circle-desktop --doc";
+              preBuild = ''
+                # The RSA advisory waiver is valid only while SQLx's MySQL
+                # backend is absent from every enabled target's compiled graph.
+                cargo tree --workspace --all-features --target all --locked \
+                  --prefix none --edges normal,build,dev > compiled-dependencies.txt
+                if grep -Eq '^rsa v[0-9]' compiled-dependencies.txt; then
+                  echo "RSA is now compiled: remove and re-review RUSTSEC-2023-0071 waiver" >&2
+                  exit 1
+                fi
+              '';
+            });
+          clippy = cacheRust (toolchain.craneLib.cargoClippy (commonArgs
+            // {
+              inherit cargoArtifacts;
+              # The desktop crate embeds tartan-ui's stylesheet and the console
+              # pulls tartan-ui's `web` feature: in one resolve that pair is a
+              # `compile_error`, so the GUI is linted by `clippy-desktop`.
+              cargoClippyExtraArgs = "--workspace --all-targets --all-features --exclude foundry-circle-desktop -- --deny warnings";
+            }));
+          clippy-desktop = cacheRust (toolchain.craneLib.cargoClippy (commonArgs
+            // {
+              cargoArtifacts = desktopCargoArtifacts;
+              cargoClippyExtraArgs = "-p foundry-circle-desktop --all-targets -- --deny warnings";
+              nativeBuildInputs = desktopNativeBuildInputs;
+              buildInputs = desktopBuildInputs;
+            }));
+          foundry-package-fixture = packageFixture;
+          foundry-circle-module = foundryModule;
+          foundry-module = import ./nix/tests/module.nix {
+            inherit nixpkgs pkgs;
+          };
+          foundry-reconcile-vm = import ./nix/tests/reconcile.nix {
+            inherit pkgs;
+            foundryvttFetch = fetchPackage;
+          };
+          # Fail until the publishable crate carries the exact
+          # [package.metadata.binstall] block and every archive ships its bins.
+          # foundryvtt-fetch is the only crates.io crate and ships in the Linux
+          # archive only.
+          binstall-metadata = rs-harbor.lib.mkBinstallCheck {
+            inherit pkgs;
+            bundle = binstallBundle [linuxArchiveSpec];
+            cargoToml = ./crates/foundryvtt-fetch/Cargo.toml;
+          };
+          # The game-master tools ship on Linux, Windows and macOS; this check's
+          # binstall targets are the platform contract simit release verify
+          # proves from either release runner.
+          binstall-metadata-foundry-circle-upload = rs-harbor.lib.mkBinstallCheck {
+            inherit pkgs;
+            bundle = binstallBundle [linuxArchiveSpec windowsArchiveSpec darwinArchiveSpec];
+            cargoToml = ./crates/foundry-circle-upload/Cargo.toml;
+          };
+        }
+        // pkgs.lib.optionalAttrs (docsSite != null) docsSite.checks;
 
       devShells = {
         default = devShell;
